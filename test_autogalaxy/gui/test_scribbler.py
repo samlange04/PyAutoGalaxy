@@ -485,3 +485,164 @@ class TestTitle:
         assert "+ = marked positions" in lines[2]
         assert lines[3] == s.KEY_LEGEND
         assert s.ax.get_title() == s.title_text
+
+
+def _rgb_values(shape=(20, 20), seed=0):
+    return np.random.default_rng(seed).random((shape[0], shape[1], 3))
+
+
+def _rgb_scribbler(shape=(20, 20), values=None, **kwargs):
+    values = _rgb_values(shape) if values is None else values
+    mask = aa.Mask2D.all_false(shape_native=shape, pixel_scales=0.1)
+    image = aa.Array2DRGB(values=values, mask=mask)
+    return ag.Scribbler(image=image.native, backend="Agg", block=False, **kwargs)
+
+
+class TestRGBImage:
+    def test__rgb_image_is_one_three_channel_panel(self):
+        values = _rgb_values()
+        s = _rgb_scribbler(values=values)
+
+        assert s.is_rgb
+        assert s.n_panels == 1
+        assert s.panel_names == ["rgb"]
+        assert s.display.shape == (20, 20, 3)
+        assert s.display == pytest.approx(values)
+        assert s.image_shape == (20, 20)
+
+    def test__strokes_proposal_and_mask_from_are_2d_on_the_image_grid(self):
+        proposal = np.zeros((20, 20), dtype=bool)
+        proposal[8:12, 8:12] = True
+        s = _rgb_scribbler(brush_width=0.1, proposal=proposal)
+
+        s.add_circle_to_scribble((3.0, 4.0))
+        s.set_active_segment(1)
+        s.add_circle_to_scribble((10.0, 10.0))
+
+        mask = s.mask_from()
+        assert mask.shape == (20, 20)
+        assert mask[4, 3]
+        assert not mask[10, 10] and mask[8, 8]
+        assert s._proposal_contour is not None
+
+    def test__array2d_rgb_geometry_serves_positions_and_extent(self):
+        s = _rgb_scribbler(positions=[(0.0, 0.0), (0.5, -0.5)])
+
+        pixels = s.positions_pixels()
+        assert pixels[0] == pytest.approx((9.5, 9.5))
+        assert pixels[1] == pytest.approx((4.5, 4.5))
+        assert len(s.position_markers) == 4
+
+        s = _rgb_scribbler(extent=(-0.5, 0.5, -0.5, 0.5))
+        assert s.extent == (5, 15, 5, 15)
+
+    def test__subtract_radial_with_an_rgb_image_raises(self):
+        with pytest.raises(ValueError, match="subtract_radial"):
+            _rgb_scribbler(subtract_radial=True)
+
+    def test__wrong_channel_count_raises(self):
+        with pytest.raises(ValueError, match="n_y, n_x, 3"):
+            ag.Scribbler(image=np.zeros((20, 20, 4)), backend="Agg", block=False)
+
+    def test__rgb_display_ignores_the_colour_map_and_is_clipped(self):
+        values = _rgb_values() * 2.0 - 0.5
+        s = _rgb_scribbler(values=values, cmap="jet")
+
+        assert s.display.min() >= 0.0 and s.display.max() <= 1.0
+        assert s.display == pytest.approx(np.clip(values, 0.0, 1.0))
+
+
+class TestRGBCompanion:
+    def test__companion_is_the_third_panel_after_radial_and_observed(self):
+        rgb = _rgb_values()
+        s = _scribbler(subtract_radial=True, panel_gap=6, rgb_image=rgb)
+
+        assert not s.is_rgb
+        assert s.n_panels == 3
+        assert s.panel_names == ["radial-subtracted", "as-observed", "rgb"]
+        assert s.display.shape == (20, 72, 3)
+        assert np.isnan(s.display[:, 20:26, :]).all()
+        assert np.isnan(s.display[:, 46:52, :]).all()
+        assert s.display[:, 52:, :] == pytest.approx(rgb)
+
+    def test__companion_without_subtract_radial_gives_two_panels(self):
+        s = _scribbler(rgb_image=_rgb_values())
+
+        assert s.panel_names == ["image", "rgb"]
+        assert s.display.shape == (20, 46, 3)
+
+    def test__stroke_on_the_rgb_panel_folds_onto_the_image_grid(self):
+        s = _scribbler(brush_width=0.1, subtract_radial=True, rgb_image=_rgb_values())
+
+        s.add_circle_to_scribble((52.0 + 5.0, 7.0))  # rgb panel, column 5
+
+        mask = s.mask_from()
+        assert mask.shape == (20, 20)
+        assert mask[7, 5]
+        assert mask.sum() == s.get_scribble_masks()["1"].sum()
+
+    def test__proposal_outline_is_drawn_on_all_three_panels(self):
+        proposal = np.zeros((20, 20), dtype=bool)
+        proposal[2:6, 2:6] = True
+        s = _scribbler(
+            subtract_radial=True,
+            panel_gap=6,
+            proposal=proposal,
+            rgb_image=_rgb_values(),
+        )
+
+        vertices = np.concatenate(
+            [path.vertices for path in s._proposal_contour.get_paths() if len(path)]
+        )
+        x = vertices[:, 0]
+        for offset in (0, 26, 52):
+            on_panel = (x >= offset) & (x < offset + 20)
+            assert on_panel.any()
+            assert x[on_panel].min() == pytest.approx(offset + 1.5, abs=1e-6)
+            assert x[on_panel].max() == pytest.approx(offset + 5.5, abs=1e-6)
+
+    def test__erase_on_the_rgb_panel_removes_from_the_proposal(self):
+        proposal = np.zeros((20, 20), dtype=bool)
+        proposal[8:12, 8:12] = True
+        s = _scribbler(
+            brush_width=0.1,
+            subtract_radial=True,
+            proposal=proposal,
+            rgb_image=_rgb_values(),
+        )
+
+        s.set_active_segment(1)
+        s.add_circle_to_scribble((52.0 + 10.0, 10.0))
+
+        mask = s.mask_from()
+        assert not mask[10, 10]
+        assert mask[8, 8]
+
+    def test__companion_shape_mismatch_raises(self):
+        with pytest.raises(ValueError, match="array_2d_regridded_from"):
+            _scribbler(rgb_image=_rgb_values((10, 10)))
+        with pytest.raises(ValueError, match="array_2d_regridded_from"):
+            _scribbler(rgb_image=np.zeros((20, 20)))
+
+    def test__band_panels_keep_the_colour_map_beside_true_colour(self):
+        import matplotlib
+
+        values = np.zeros((20, 20))
+        values[10, 10] = 1e4
+        s = _scribbler(values=values, cmap="jet", rgb_image=_rgb_values())
+
+        brightest = s.display[10, 10, :]
+        assert brightest == pytest.approx(matplotlib.colormaps["jet"](1.0)[:3])
+        assert s.display[0, 0, :] == pytest.approx(matplotlib.colormaps["jet"](0.0)[:3])
+
+    def test__three_panels_are_listed_left_middle_right(self):
+        s = _scribbler(subtract_radial=True, rgb_image=_rgb_values(), title="T")
+
+        assert s.panel_layout.startswith(
+            "LEFT: radial-subtracted   |   MIDDLE: as-observed   |   RIGHT: rgb"
+        )
+        assert s.title_text.splitlines()[1] == s.panel_layout
+        assert _scribbler(subtract_radial=True).panel_layout.startswith(
+            "LEFT: radial-subtracted   |   RIGHT: as-observed"
+        )
+        assert _scribbler().panel_layout == ""

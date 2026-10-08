@@ -116,14 +116,18 @@ class Scribbler:
         Parameters
         ----------
         image
-            The `Array2D` to draw over, in its native 2D form.
+            The `Array2D` to draw over, in its native 2D form; or an RGB composite (an
+            `Array2DRGB`, or any `(n_y, n_x, 3)` array of values in [0, 1], see
+            `display_util.rgb_from_bands`) to draw over in colour. The mask is always
+            read back on the `(n_y, n_x)` grid.
         segment_names
             Names of the scribble segments (default `["1", "2"]`, add and erase).
         cmap
             The colormap name, e.g. ``"jet"``. ``None`` or ``"default"`` uses
             the configured default. A legacy ``Cmap``-style object exposing
             ``norm_from`` is still accepted and takes precedence over the
-            *norm* / *vmin* / *vmax* arguments below.
+            *norm* / *vmin* / *vmax* arguments below. Colour maps apply to 2D panels
+            only; an RGB panel is shown as it is.
         norm
             ``"log"`` for a logarithmic colour scale, ``"linear"`` (or ``None``)
             otherwise. Only used with `stretch="linear"`; passing it with any
@@ -142,7 +146,12 @@ class Scribbler:
         figsize
             The matplotlib figure size in inches.
         rgb_image
-            An optional RGB image shown beside the data.
+            An optional RGB composite of the object, on the image's own grid (an
+            `Array2DRGB` or `(n_y, n_x, 3)` array in [0, 1]; regrid it with
+            `display_util.array_2d_regridded_from` if it is on another waveband's grid),
+            shown as the right-most panel so a feature's colour relative to the galaxy
+            can be judged while painting the waveband. Strokes on it land on the same
+            pixels as on the other panels. See `display_util.rgb_from_bands`.
         extent
             The (x0, x1, y0, y1) scaled-coordinate extent to zoom the display to. With
             side-by-side panels it applies to the left panel's pixel coordinates.
@@ -153,7 +162,9 @@ class Scribbler:
         min_radius
             The smallest brush radius in pixels.
         subtract_radial
-            Display the image with its radial median profile subtracted, see above.
+            Display the image with its radial median profile subtracted, see above. Not
+            available for an RGB `image` (pass the waveband as `image` and the composite
+            as `rgb_image` instead).
         side_by_side
             With `subtract_radial`, also show the as-observed image in a second panel.
         panel_gap
@@ -216,7 +227,21 @@ class Scribbler:
             extent = (x0_pix, x1_pix, y0_pix, y1_pix)
 
         self.im = image
-        self.image_shape = tuple(np.asarray(image).shape[:2])
+        values = np.asarray(image)
+        self.is_rgb = values.ndim == 3
+        if self.is_rgb and values.shape[2] != 3:
+            raise ValueError(
+                f"an RGB image must have shape (n_y, n_x, 3), not {values.shape}"
+            )
+        if values.ndim not in (2, 3):
+            raise ValueError(f"image must be 2D or (n_y, n_x, 3), not {values.shape}")
+        if self.is_rgb and subtract_radial:
+            raise ValueError(
+                "subtract_radial needs a single waveband: pass the waveband as `image` "
+                "and the RGB composite as `rgb_image`"
+            )
+        self.image_shape = tuple(values.shape[:2])
+        self.rgb_image = self._validate_rgb_image(rgb_image)
         self.backend = backend
         self.figsize = figsize
         self.extent = extent
@@ -286,7 +311,6 @@ class Scribbler:
             vmin=vmin,
             vmax=vmax,
             mask_overlay=mask_overlay,
-            rgb_image=rgb_image,
         )
 
         if block:
@@ -306,6 +330,21 @@ class Scribbler:
             )
         return proposal
 
+    def _validate_rgb_image(self, rgb_image) -> Optional[np.ndarray]:
+        """
+        Returns `rgb_image` as a float array, raising a `ValueError` if it is not an
+        `(n_y, n_x, 3)` array on the image's grid.
+        """
+        if rgb_image is None:
+            return None
+        rgb = np.asarray(rgb_image, dtype=float)
+        if rgb.ndim != 3 or rgb.shape[2] != 3 or rgb.shape[:2] != self.image_shape:
+            raise ValueError(
+                f"rgb_image shape {rgb.shape} is not (n_y, n_x, 3) on the image's grid "
+                f"{self.image_shape}; regrid it with array_2d_regridded_from"
+            )
+        return rgb
+
     @property
     def n_panels(self) -> int:
         return len(self.panel_names)
@@ -316,12 +355,33 @@ class Scribbler:
         version optionally beside it.
         """
         values = np.asarray(self.im, dtype=float)
+        if self.is_rgb:
+            return [("rgb", values)]
         if not self.subtract_radial:
-            return [("image", values)]
-        panels = [("radial-subtracted", radial_median_subtract(values))]
-        if self.side_by_side:
-            panels.append(("as-observed", values))
+            panels = [("image", values)]
+        else:
+            panels = [("radial-subtracted", radial_median_subtract(values))]
+            if self.side_by_side:
+                panels.append(("as-observed", values))
+        if self.rgb_image is not None:
+            panels.append(("rgb", self.rgb_image))
         return panels
+
+    @property
+    def panel_layout(self) -> str:
+        """
+        One line naming the panels from left to right (empty for a single panel).
+        """
+        if self.n_panels < 2:
+            return ""
+        if self.n_panels == 2:
+            labels = ["LEFT", "RIGHT"]
+        elif self.n_panels == 3:
+            labels = ["LEFT", "MIDDLE", "RIGHT"]
+        else:
+            labels = [str(i + 1) for i in range(self.n_panels)]
+        parts = [f"{label}: {name}" for label, name in zip(labels, self.panel_names)]
+        return "   |   ".join(parts) + "   --   scribble on any"
 
     @property
     def marker_legend(self) -> str:
@@ -349,10 +409,7 @@ class Scribbler:
         if self.title:
             lines.append(self.title)
         if self.n_panels > 1:
-            lines.append(
-                f"LEFT: {self.panel_names[0]}   |   RIGHT: {self.panel_names[1]}"
-                f"   --   scribble on either"
-            )
+            lines.append(self.panel_layout)
         if self.marker_legend:
             lines.append(self.marker_legend)
         lines.append(self.KEY_LEGEND)
@@ -384,6 +441,12 @@ class Scribbler:
         """
         import matplotlib.colors
 
+        values = np.asarray(values)
+        if values.ndim == 3:
+            if np.issubdtype(values.dtype, np.integer):
+                values = values / 255.0
+            return np.clip(np.nan_to_num(values.astype(float)), 0.0, 1.0)
+
         if self.stretch == "arcsinh" and not hasattr(cmap, "norm_from"):
             return arcsinh_stretch(values, vmin=vmin, vmax=vmax)
 
@@ -398,6 +461,33 @@ class Scribbler:
         if mpl_norm is None:
             mpl_norm = matplotlib.colors.Normalize()
         return np.ma.filled(mpl_norm(np.nan_to_num(values)), 0.0)
+
+    def _colormap_name(self, cmap):
+        """
+        The matplotlib colour map (name or object) a 2D panel is drawn with: a legacy
+        ``Cmap``-style object's own name, else the resolved `cmap` argument.
+        """
+        from autogalaxy.util.plot_utils import _resolve_colormap
+
+        if hasattr(cmap, "norm_from"):
+            return getattr(cmap, "cmap_name", None) or cmap.config_dict.get(
+                "cmap", "viridis"
+            )
+        return _resolve_colormap(cmap)
+
+    def _colourised(self, values, cmap, norm, vmin, vmax) -> np.ndarray:
+        """
+        One panel as an `(n_y, n_x, 3)` RGB array in [0, 1]: a 2D panel is normalised
+        and passed through the colour map (so a waveband keeps its usual look next to a
+        true-colour composite); an RGB panel is only clipped.
+        """
+        import matplotlib
+
+        normalised = self._normalised(values, cmap, norm, vmin, vmax)
+        if normalised.ndim == 3:
+            return normalised
+        colormap = matplotlib.colormaps.get_cmap(self._colormap_name(cmap))
+        return np.asarray(colormap(normalised))[:, :, :3]
 
     def positions_pixels(self) -> np.ndarray:
         """
@@ -444,11 +534,11 @@ class Scribbler:
                     )
                     self.position_markers.append(line)
 
-    def _build_figure(self, cmap, norm, vmin, vmax, mask_overlay, rgb_image):
+    def _build_figure(self, cmap, norm, vmin, vmax, mask_overlay):
         """
-        Build the matplotlib figure, draw the image (and any proposal outline, mask edge or
-        RGB companion) and connect the mouse / keyboard callbacks. Does not open a window
-        or start the event loop -- see `start()`.
+        Build the matplotlib figure, draw the panels (and any proposal outline, mask edge
+        or position markers) and connect the mouse / keyboard callbacks. Does not open a
+        window or start the event loop -- see `start()`.
         """
         import matplotlib
         import matplotlib.pyplot as plt
@@ -464,14 +554,22 @@ class Scribbler:
         mng = plt.get_current_fig_manager()
         if hasattr(mng, "window") and hasattr(mng.window, "wm_geometry"):
             mng.window.wm_geometry("+50+50")  # For TkAgg backend
-        if rgb_image is not None:
-            self.ax = self.figure.add_subplot(121)
-            plt.axis(self.extent)
-            plt.axis("off")
-            plt.imshow(rgb_image, origin=_conf_imshow_origin())
         self.ax = self.figure.add_subplot(111)
 
-        if (
+        if any(np.asarray(v).ndim == 3 for _, v in panels):
+            # One or more panels are RGB: build the display as (n_y, width, 3) with the
+            # 2D panels passed through the colour map. The gutter stays NaN in
+            # `display` (so tests can see it) but is shown through an alpha channel,
+            # since imshow draws NaN in an RGB array as black rather than leaving it
+            # unpainted as it does for a 2D array.
+            self.display = composite_panels(
+                [self._colourised(v, cmap, norm, vmin, vmax) for _, v in panels],
+                gap=self.panel_gap,
+            )
+            gutter = np.isnan(self.display).any(axis=2)
+            rgba = np.dstack([np.nan_to_num(self.display), np.where(gutter, 0.0, 1.0)])
+            plt.imshow(rgba, interpolation="none", origin=_conf_imshow_origin())
+        elif (
             self.n_panels == 1
             and self.stretch == "arcsinh"
             and not hasattr(cmap, "norm_from")
@@ -514,21 +612,13 @@ class Scribbler:
                     origin=_conf_imshow_origin(),
                 )
         else:
-            from autogalaxy.util.plot_utils import _resolve_colormap
-
             self.display = composite_panels(
                 [self._normalised(v, cmap, norm, vmin, vmax) for _, v in panels],
                 gap=self.panel_gap,
             )
-            if hasattr(cmap, "norm_from"):
-                cmap_name = getattr(cmap, "cmap_name", None) or cmap.config_dict.get(
-                    "cmap", "viridis"
-                )
-            else:
-                cmap_name = _resolve_colormap(cmap)
             plt.imshow(
                 self.display,
-                cmap=cmap_name,
+                cmap=self._colormap_name(cmap),
                 vmin=0.0,
                 vmax=1.0,
                 interpolation="none",
@@ -600,10 +690,7 @@ class Scribbler:
 
         print(f"Scribbler keys: {self.KEY_LEGEND}")
         if self.n_panels > 1:
-            print(
-                f"  panels: LEFT {self.panel_names[0]}, RIGHT {self.panel_names[1]} "
-                f"-- scribble on either, both land on the same pixels"
-            )
+            print(f"  panels: {self.panel_layout}, all land on the same pixels")
         print(f"  brush radius = {self.brush_radius} px")
 
         plt.ion()

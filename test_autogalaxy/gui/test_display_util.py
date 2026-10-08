@@ -104,6 +104,25 @@ class TestPanels:
         assert np.array_equal(folded, a > 2)
         assert per_panel == [3]
 
+    def test__mixed_2d_and_rgb_panels_compose_as_rgb(self):
+        grey = np.full((5, 8), 0.25)
+        rgb = np.zeros((5, 8, 3))
+        rgb[:, :, 2] = 1.0
+
+        composite = du.composite_panels([grey, rgb], gap=3)
+
+        assert composite.shape == (5, 19, 3)
+        assert np.isnan(composite[:, 8:11, :]).all()  # gutter in every channel
+        # the 2D panel is promoted to three equal channels
+        assert (composite[:, :8, 0] == composite[:, :8, 1]).all()
+        assert (composite[:, :8, 2] == 0.25).all()
+        assert (composite[:, 11:, 2] == 1.0).all() and (
+            composite[:, 11:, 0] == 0.0
+        ).all()
+
+        # an all-2D composite is unchanged by the RGB support
+        assert du.composite_panels([grey, grey], gap=3).shape == (5, 19)
+
 
 class TestMaskRegrid:
     def test__centred_disc_between_grids_of_different_pixel_scale(self):
@@ -175,6 +194,247 @@ class TestMaskRegrid:
         assert not differ[np.abs(r - 1.0) > 0.15].any()
 
 
+class TestArrayRegrid:
+    def test__bilinear_downsample_of_a_plane_is_exact_away_from_the_edge(self):
+        # cosmos_web_ring-like: 0.03"/px 419 px -> 0.06"/px 209 px. A plane in scaled
+        # coordinates is reproduced exactly by bilinear interpolation.
+        n = 419
+        rows, cols = np.mgrid[0:n, 0:n]
+        y = (n / 2.0 - rows - 0.5) * 0.03
+        x = (cols + 0.5 - n / 2.0) * 0.03
+        src = 1.0 + 2.0 * y - 3.0 * x
+
+        dst = du.array_regridded_from(
+            src,
+            src_pixel_scales=0.03,
+            dst_shape_native=(209, 209),
+            dst_pixel_scales=0.06,
+        )
+
+        m = 209
+        rows, cols = np.mgrid[0:m, 0:m]
+        y = (m / 2.0 - rows - 0.5) * 0.06
+        x = (cols + 0.5 - m / 2.0) * 0.06
+        expected = 1.0 + 2.0 * y - 3.0 * x
+        assert dst.shape == (209, 209)
+        assert dst[2:-2, 2:-2] == pytest.approx(expected[2:-2, 2:-2], abs=1e-9)
+
+    def test__nearest_neighbour_matches_the_mask_regrid(self):
+        r_src = _radius_grid((41, 41)) * 0.1
+        disc = r_src < 1.3
+
+        as_float = du.array_regridded_from(
+            disc.astype(float),
+            src_pixel_scales=0.1,
+            dst_shape_native=(21, 21),
+            dst_pixel_scales=0.2,
+            order=0,
+        )
+        as_mask = du.mask_regridded_from(
+            disc, src_pixel_scales=0.1, dst_shape_native=(21, 21), dst_pixel_scales=0.2
+        )
+
+        assert np.array_equal(as_float > 0.5, as_mask)
+
+    def test__channels_of_an_rgb_array_are_regridded_independently(self):
+        rng = np.random.default_rng(3)
+        rgb = rng.random((8, 8, 3))
+
+        dst = du.array_regridded_from(
+            rgb, src_pixel_scales=1.0, dst_shape_native=(4, 4), dst_pixel_scales=2.0
+        )
+
+        assert dst.shape == (4, 4, 3)
+        for c in range(3):
+            one = du.array_regridded_from(
+                rgb[:, :, c],
+                src_pixel_scales=1.0,
+                dst_shape_native=(4, 4),
+                dst_pixel_scales=2.0,
+            )
+            assert np.array_equal(dst[:, :, c], one)
+
+    def test__outside_the_source_footprint_takes_fill_and_nans_are_zero(self):
+        src = np.ones((4, 4))
+        src[1, 1] = np.nan
+
+        dst = du.array_regridded_from(
+            src,
+            src_pixel_scales=1.0,
+            dst_shape_native=(8, 8),
+            dst_pixel_scales=1.0,
+            order=0,
+            fill=-1.0,
+        )
+
+        assert (dst[2:6, 2:6] != -1.0).all()
+        assert dst[3, 3] == 0.0  # the NaN source pixel
+        assert (dst[:2, :] == -1.0).all() and (dst[:, :2] == -1.0).all()
+
+    def test__origin_shift_moves_the_feature_like_the_mask_regrid(self):
+        src = np.zeros((4, 4))
+        src[0, 3] = 1.0  # top-right pixel at 1"/px
+
+        dst = du.array_regridded_from(
+            src,
+            src_pixel_scales=1.0,
+            dst_shape_native=(8, 8),
+            dst_pixel_scales=0.5,
+            dst_origin=(1.0, 1.0),
+            order=0,
+        )
+        expected = du.mask_regridded_from(
+            src > 0,
+            src_pixel_scales=1.0,
+            dst_shape_native=(8, 8),
+            dst_pixel_scales=0.5,
+            dst_origin=(1.0, 1.0),
+        )
+
+        assert np.array_equal(dst > 0.5, expected)
+        assert dst[2:4, 4:6].all()
+
+    def test__wrong_dimensionality_raises(self):
+        with pytest.raises(ValueError):
+            du.array_regridded_from(
+                np.zeros(4),
+                src_pixel_scales=1.0,
+                dst_shape_native=(2, 2),
+                dst_pixel_scales=1.0,
+            )
+
+    def test__array_2d_wrapper_returns_array2d_or_array2d_rgb(self):
+        values = np.arange(16.0).reshape(4, 4)
+        src = aa.Array2D.no_mask(values=values, pixel_scales=1.0)
+
+        dst = du.array_2d_regridded_from(src, shape_native=(8, 8), pixel_scales=0.5)
+
+        assert isinstance(dst, aa.Array2D)
+        assert dst.shape_native == (8, 8)
+        assert dst.pixel_scales == (0.5, 0.5)
+        assert np.asarray(dst.native)[3:5, 3:5] == pytest.approx(
+            np.asarray(dst.native)[3:5, 3:5]
+        )
+        assert np.asarray(dst.native)[0, 0] == pytest.approx(0.0)  # outside footprint
+
+        rgb = aa.Array2DRGB(
+            values=np.dstack([values, values, values]),
+            mask=aa.Mask2D.all_false(shape_native=(4, 4), pixel_scales=1.0),
+        )
+        dst_rgb = du.array_2d_regridded_from(rgb, shape_native=(8, 8), pixel_scales=0.5)
+
+        assert isinstance(dst_rgb, aa.Array2DRGB)
+        assert np.asarray(dst_rgb).shape == (8, 8, 3)
+        assert dst_rgb.pixel_scales == (0.5, 0.5)
+        assert np.array_equal(np.asarray(dst_rgb)[:, :, 0], np.asarray(dst.native))
+
+
+def _deflector(shape, amplitude, scale=4.0):
+    r = _radius_grid(shape)
+    return amplitude * np.exp(-r / scale)
+
+
+class TestRgbFromBands:
+    def test__identical_bands_render_grey_in_the_unit_interval(self):
+        rng = np.random.default_rng(4)
+        band = _deflector((41, 41), 50.0) + rng.normal(0.0, 1.0, (41, 41))
+
+        rgb = du.rgb_from_bands(band, band, band)
+
+        assert rgb.shape == (41, 41, 3)
+        assert rgb.min() >= 0.0 and rgb.max() <= 1.0
+        assert np.array_equal(rgb[:, :, 0], rgb[:, :, 1])
+        assert np.array_equal(rgb[:, :, 0], rgb[:, :, 2])
+
+    def test__deflector_aperture_is_neutral_grey_whatever_the_band_amplitudes(self):
+        rng = np.random.default_rng(5)
+        noise = rng.normal(0.0, 0.05, (41, 41))
+        red = _deflector((41, 41), 10.0) + noise + 3.0  # different sky levels too
+        green = _deflector((41, 41), 30.0) + noise - 1.0
+        blue = _deflector((41, 41), 100.0) + noise
+
+        rgb = du.rgb_from_bands(red, green, blue, aperture_radius_px=3)
+
+        aperture = _radius_grid((41, 41)) <= 3
+        means = [rgb[:, :, c][aperture].mean() for c in range(3)]
+        assert means[0] == pytest.approx(means[1], rel=0.02)
+        assert means[0] == pytest.approx(means[2], rel=0.02)
+        assert 0.0 < means[0] <= 1.0
+        core = rgb[20, 20]
+        assert core[0] == pytest.approx(core[1], abs=0.02)
+        assert core[0] == pytest.approx(core[2], abs=0.02)
+        # a 10x brighter waveband is not a 10x brighter channel: the sky is dark in all
+        sky = rgb[0, 0]
+        assert sky.max() < 0.3
+
+    def test__feature_bluer_than_the_deflector_is_blue_and_the_core_stays_grey(self):
+        rng = np.random.default_rng(6)
+        noise = rng.normal(0.0, 0.05, (61, 61))
+        blob = 40.0 * np.exp(-_radius_grid((61, 61)) ** 2 / 2.0)
+        blob = np.roll(np.roll(blob, 18, axis=0), 18, axis=1)  # off-centre at (48, 48)
+        red = _deflector((61, 61), 100.0) + 1.0 * blob + noise
+        blue = (
+            _deflector((61, 61), 100.0) + 5.0 * blob + noise
+        )  # 5x bluer than deflector
+
+        rgb = du.rgb_from_bands(red, None, blue, aperture_radius_px=3)
+
+        assert rgb[48, 48, 2] > rgb[48, 48, 0] + 0.05
+        core = rgb[30, 30]
+        assert core[0] == pytest.approx(core[2], abs=1e-3)
+        # and the deflector's own outskirts, where the blob is absent, are grey too
+        assert rgb[30, 10, 0] == pytest.approx(rgb[30, 10, 2], abs=1e-3)
+
+    def test__two_bands_synthesise_green_as_the_mean_of_the_stretched_channels(self):
+        rng = np.random.default_rng(7)
+        red = _deflector((41, 41), 20.0) + rng.normal(0.0, 1.0, (41, 41))
+        blue = _deflector((41, 41), 20.0) + rng.normal(0.0, 1.0, (41, 41))
+
+        rgb = du.rgb_from_bands(red, None, blue, deflector_grey=False)
+
+        assert rgb[:, :, 1] == pytest.approx(0.5 * (rgb[:, :, 0] + rgb[:, :, 2]))
+        assert np.array_equal(rgb[:, :, 0], du.arcsinh_stretch(red))
+
+    def test__shape_mismatch_or_non_2d_band_raises(self):
+        with pytest.raises(ValueError, match="same grid"):
+            du.rgb_from_bands(np.zeros((4, 4)), None, np.zeros((8, 8)))
+        with pytest.raises(ValueError, match="same grid"):
+            du.rgb_from_bands(np.zeros((4, 4)), np.zeros((4, 4, 3)), np.zeros((4, 4)))
+
+    def test__non_finite_input_gives_finite_output_in_the_unit_interval(self):
+        rng = np.random.default_rng(8)
+        red = _deflector((41, 41), 20.0) + rng.normal(0.0, 1.0, (41, 41))
+        blue = red.copy()
+        red[0, 0] = np.nan
+        blue[1, 1] = np.inf
+
+        rgb = du.rgb_from_bands(red, None, blue)
+
+        assert np.isfinite(rgb).all()
+        assert rgb.min() >= 0.0 and rgb.max() <= 1.0
+
+    def test__deflector_grey_false_is_the_plain_stretch(self):
+        rng = np.random.default_rng(9)
+        red = _deflector((41, 41), 10.0) + rng.normal(0.0, 1.0, (41, 41))
+        green = _deflector((41, 41), 30.0) + rng.normal(0.0, 1.0, (41, 41))
+        blue = _deflector((41, 41), 100.0) + rng.normal(0.0, 1.0, (41, 41))
+
+        rgb = du.rgb_from_bands(red, green, blue, deflector_grey=False)
+
+        assert np.array_equal(rgb[:, :, 0], du.arcsinh_stretch(red))
+        assert np.array_equal(rgb[:, :, 1], du.arcsinh_stretch(green))
+        assert np.array_equal(rgb[:, :, 2], du.arcsinh_stretch(blue))
+
+    def test__default_aperture_scales_with_the_image_and_is_never_below_three_pixels(
+        self,
+    ):
+        rng = np.random.default_rng(10)
+        small = _deflector((20, 20), 10.0) + rng.normal(0.0, 1.0, (20, 20))
+        # 5% of 20 = 1 px -> floored at 3 px; just checks it runs and is grey at centre
+        rgb = du.rgb_from_bands(small, None, small)
+        assert rgb[10, 10, 0] == pytest.approx(rgb[10, 10, 2])
+
+
 class TestArcsinhStretch:
     def test__maps_onto_unit_interval_and_keeps_faint_structure_visible(self):
         rng = np.random.default_rng(1)
@@ -224,3 +484,5 @@ class TestArcsinhStretch:
         import autogalaxy as ag
 
         assert ag.mask_2d_regridded_from is du.mask_2d_regridded_from
+        assert ag.array_2d_regridded_from is du.array_2d_regridded_from
+        assert ag.rgb_from_bands is du.rgb_from_bands

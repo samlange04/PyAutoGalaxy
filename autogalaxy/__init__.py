@@ -122,7 +122,11 @@ from .util.shear_field import ShearYX2DIrregular
 from . import cosmology as cosmo
 from .gui.clicker import Clicker
 from .gui.scribbler import Scribbler
-from .gui.display_util import mask_2d_regridded_from
+from .gui.display_util import (
+    mask_2d_regridded_from,
+    array_2d_regridded_from,
+    rgb_from_bands,
+)
 
 from autonerves import conf
 from autonerves.fitsable import ndarray_via_hdu_from
