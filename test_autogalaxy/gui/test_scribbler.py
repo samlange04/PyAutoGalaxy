@@ -485,3 +485,65 @@ class TestTitle:
         assert "+ = marked positions" in lines[2]
         assert lines[3] == s.KEY_LEGEND
         assert s.ax.get_title() == s.title_text
+
+
+class TestClose:
+    """`quit_()` only stops the event loop; `start()` closes the window after the loop has
+    returned, so the Tk backend destroys it synchronously instead of deferring the destroy
+    to an idle callback that a later `draw_idle()` can race (see `Scribbler._close`)."""
+
+    def _run_start(self, s, interactive_before):
+        (plt.ion if interactive_before else plt.ioff)()
+        seen = {}
+
+        def fake_loop(timeout):
+            seen["open_when_quit"] = plt.fignum_exists(s.figure.number)
+            s.on_keypress(_event(s, 5.0, 5.0, key="escape"))
+
+        with (
+            mock.patch.object(plt, "show"),
+            mock.patch.object(
+                s.figure.canvas, "start_event_loop", side_effect=fake_loop
+            ),
+            mock.patch.object(s.figure.canvas, "stop_event_loop") as stop,
+        ):
+            s.start()
+        return seen, stop
+
+    def test__escape_stops_the_loop_without_closing_from_inside_it(self):
+        s = _scribbler()
+
+        seen, stop = self._run_start(s, interactive_before=False)
+
+        stop.assert_called_once()
+        assert seen["open_when_quit"]  # quit_ itself did not close the figure
+
+    def test__start_closes_the_window_after_the_loop_returns(self):
+        s = _scribbler()
+
+        self._run_start(s, interactive_before=False)
+
+        assert not plt.fignum_exists(s.figure.number)
+
+    def test__start_restores_non_interactive_mode(self):
+        s = _scribbler()
+
+        self._run_start(s, interactive_before=False)
+
+        assert not plt.isinteractive()
+
+    def test__start_leaves_interactive_mode_on_if_it_was_on(self):
+        s = _scribbler()
+
+        self._run_start(s, interactive_before=True)
+
+        assert plt.isinteractive()
+        plt.ioff()
+
+    def test__close_is_safe_if_the_window_was_already_closed(self):
+        s = _scribbler()
+        plt.close(s.figure)
+
+        s._close()  # e.g. the user closed the window with the title-bar button
+
+        assert not plt.fignum_exists(s.figure.number)

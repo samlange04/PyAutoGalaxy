@@ -606,9 +606,12 @@ class Scribbler:
             )
         print(f"  brush radius = {self.brush_radius} px")
 
+        was_interactive = plt.isinteractive()
         plt.ion()
         plt.show()
         self.figure.canvas.start_event_loop(timeout=-1)
+        # `quit_()` only stopped the loop; close the window now that it has returned.
+        self._close(was_interactive)
 
     def on_mouse_up(self, event):
         self.mouse_is_down = False
@@ -738,10 +741,34 @@ class Scribbler:
         )
 
     def quit_(self):
+        """
+        Stop the GUI event loop (Esc / q). The window is closed by `start()` once the loop
+        has returned -- see `_close()` for why it must not be closed from in here.
+        """
+        self.figure.canvas.stop_event_loop()
+
+    def _close(self, was_interactive: bool = False):
+        """
+        Close this Scribbler's window from OUTSIDE the GUI event loop, and put pyplot's
+        interactive mode back the way `start()` found it.
+
+        Closing from inside the key handler (as `quit_()` used to) leaves a race on the Tk
+        backend: inside a running Tk loop, matplotlib cancels the pending idle redraw but
+        DEFERS destroying the window to an idle callback. Any `draw_idle()` requested before
+        that callback runs -- the window manager's resize/expose events while the window
+        closes, or pyplot's auto-redraw since `start()` had switched interactive mode on --
+        queues an `idle_draw` on a canvas that is destroyed before it fires. The next thing
+        that services Tk events then hits it: typically Python's input hook while the caller
+        waits at an `input()` prompt, which prints `invalid command name "<id>idle_draw"`
+        over the prompt. Outside the loop matplotlib flushes pending events and destroys the
+        window synchronously, so nothing is left behind.
+        """
         import matplotlib.pyplot as plt
 
-        plt.close()
-        self.figure.canvas.stop_event_loop()
+        if not was_interactive:
+            plt.ioff()
+        if plt.fignum_exists(self.figure.number):
+            plt.close(self.figure)
 
     def show_mask(self):
         """
