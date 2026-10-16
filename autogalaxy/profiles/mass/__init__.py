@@ -14,6 +14,7 @@ from .total import (
     PowerLawBroken,
     PowerLawBrokenSph,
     PowerLawMultipole,
+    PowerLawCircularMultipole,
     PowerLawEllipticalMultipole,
     IsothermalCore,
     IsothermalCoreSph,

@@ -215,22 +215,8 @@ class PowerLawMultipole(MassProfile):
             a_r * xp.cos(polar_angle_grid) - a_angle * xp.sin(polar_angle_grid),
         )
 
-    @aa.decorators.to_vector_yx
-    @aa.decorators.transform
-    def deflections_yx_2d_from(
-        self, grid: aa.type.Grid1D2DLike, xp=np, **kwargs
-    ) -> np.ndarray:
-        """
-        Calculate the deflection angles on a grid of (y,x) arc-second coordinates.
-
-        For coordinates (0.0, 0.0) the analytic calculation of the deflection angle gives a NaN. Therefore,
-        coordinates at (0.0, 0.0) are shifted slightly to (1.0e-8, 1.0e-8).
-
-        Parameters
-        ----------
-        grid
-            The grid of (y,x) arc-second coordinates the deflection angles are computed on.
-        """
+    def _deflections_in_frame(self, grid, xp=np) -> np.ndarray:
+        """The deflections of the perturbation in the frame the grid is given in (see `deflections_yx_2d_from`)."""
         radial_grid, polar_angle_grid = radial_and_angle_grid_from(grid=grid, xp=xp)
 
         k_m, angle_m = self.k_m_and_angle_m_from(xp=xp)
@@ -264,6 +250,37 @@ class PowerLawMultipole(MassProfile):
             axis=-1,
         )
 
+    def _convergence_in_frame(self, grid, xp=np) -> np.ndarray:
+        """The convergence of the perturbation in the frame the grid is given in."""
+        r, angle = radial_and_angle_grid_from(grid=grid, xp=xp)
+        k_m, angle_m = self.k_m_and_angle_m_from(xp=xp)
+
+        return (
+            1.0
+            / 2.0
+            * (self.einstein_radius / r) ** (self.slope - 1)
+            * k_m
+            * xp.cos(self.m * (angle - angle_m))
+        )
+
+    @aa.decorators.to_vector_yx
+    @aa.decorators.transform
+    def deflections_yx_2d_from(
+        self, grid: aa.type.Grid1D2DLike, xp=np, **kwargs
+    ) -> np.ndarray:
+        """
+        Calculate the deflection angles on a grid of (y,x) arc-second coordinates.
+
+        For coordinates (0.0, 0.0) the analytic calculation of the deflection angle gives a NaN. Therefore,
+        coordinates at (0.0, 0.0) are shifted slightly to (1.0e-8, 1.0e-8).
+
+        Parameters
+        ----------
+        grid
+            The grid of (y,x) arc-second coordinates the deflection angles are computed on.
+        """
+        return self._deflections_in_frame(grid=grid, xp=xp)
+
     @aa.over_sample
     @aa.decorators.to_array
     @aa.decorators.transform
@@ -278,16 +295,7 @@ class PowerLawMultipole(MassProfile):
         grid
             The grid of (y,x) arc-second coordinates the convergence is computed on.
         """
-        r, angle = radial_and_angle_grid_from(grid=grid, xp=xp)
-        k_m, angle_m = self.k_m_and_angle_m_from(xp=xp)
-
-        return (
-            1.0
-            / 2.0
-            * (self.einstein_radius / r) ** (self.slope - 1)
-            * k_m
-            * xp.cos(self.m * (angle - angle_m))
-        )
+        return self._convergence_in_frame(grid=grid, xp=xp)
 
     def convergence_func(self, grid_radius, xp=np):
         """
@@ -316,3 +324,93 @@ class PowerLawMultipole(MassProfile):
             The grid of (y,x) arc-second coordinates the deflection angles are computed on.
         """
         return xp.zeros(shape=grid.shape[0])
+
+
+class PowerLawCircularMultipole(PowerLawMultipole):
+    r"""The circular multipole of :class:`PowerLawMultipole`, parameterised like the elliptical one.
+
+    The perturbation is the same circular convergence,
+    :math:`\kappa_m = \tfrac12 (\theta_{\rm E}/r)^{\gamma-1} k_m \cos(m(\phi - \phi_m))` in the
+    polar angle about the centre, but the orientation is set by the **shape angle** measured from
+    the major axis of the power law it perturbs, :math:`\phi_m = \phi_{\rm base} - s_m`, through
+    ``shape_multipole_comps`` :math:`= (k_m \sin m s_m,\, k_m \cos m s_m)` and the power law's
+    ``ell_comps``. That makes it directly comparable, in its parameters, with
+    :class:`PowerLawEllipticalMultipole` and the isophote multipoles: the same
+    ``(k_m, s_m)`` on every class, and no sky orientation sampled anywhere (a sky angle means
+    nothing without the ellipse angle and couples the multipole to it in a posterior).
+
+    What the number ``k_m`` means still differs: here it is a fractional *density*
+    perturbation on a circular pattern, not the contour deformation of the elliptical class;
+    the two agree at ``q = 1`` with ``k_circ = (3 - gamma)(gamma - 1) k_ell``. The ``m = 1``
+    singularity at ``slope = 2`` of the parent is unchanged. Kept so that fits made with the
+    circular convention can be re-run and compared with the elliptical ones in the same
+    parameters.
+
+    Parameters
+    ----------
+    m : int
+        Multipole order.
+    centre : (float, float)
+        (y, x) arc-second coordinates of the profile centre (the power law's).
+    ell_comps : (float, float)
+        Ellipticity components of the power law; used only to set the major axis the shape
+        angle is measured from.
+    einstein_radius : float
+        Einstein radius in arcseconds (the power law's).
+    slope : float
+        Logarithmic density slope (the power law's).
+    shape_multipole_comps : (float, float)
+        :math:`(k_m \sin m s_m,\, k_m \cos m s_m)`.
+    """
+
+    def __init__(
+        self,
+        m: int = 4,
+        centre: Tuple[float, float] = (0.0, 0.0),
+        ell_comps: Tuple[float, float] = (0.0, 0.0),
+        einstein_radius: float = 1.0,
+        slope: float = 2.0,
+        shape_multipole_comps: Tuple[float, float] = (0.0, 0.0),
+    ):
+        MassProfile.__init__(self, centre=centre, ell_comps=ell_comps)
+        self.m = int(m)
+        self.einstein_radius = einstein_radius
+        self.slope = slope
+        self.shape_multipole_comps = shape_multipole_comps
+
+    def k_m_and_shape_angle_from(self, xp=np) -> Tuple[float, float]:
+        """The strength `k_m` and the shape angle `s_m` in degrees."""
+        return convert.multipole_k_m_and_phi_m_from(
+            multipole_comps=self.shape_multipole_comps, m=self.m, xp=xp
+        )
+
+    def k_m_and_angle_m_from(self, xp=np) -> Tuple[float, float]:
+        """
+        `k_m` and the multipole's angle in radians **in the frame rotated to the major axis**,
+        which is where the parent's formulae are evaluated for this class: the phase there is
+        `-s_m`, so that `cos(m(theta' - angle_m)) = cos(m(theta' + s_m))`.
+        """
+        k_m, shape_angle = self.k_m_and_shape_angle_from(xp=xp)
+        return k_m, -shape_angle * xp.asarray(np.pi / 180.0)
+
+    def get_shape_angle(self, base_profile=None, xp=np) -> float:
+        """The shape angle `s_m`, wrapped to `[-180/m, 180/m)` degrees; a parameter here, so no base profile is needed."""
+        period = 360.0 / self.m
+        return xp.mod(self.k_m_and_shape_angle_from(xp)[1] + period / 2.0, period) - period / 2.0
+
+    def phi_m_from(self, xp=np) -> float:
+        """The multipole's sky orientation `phi_m = phi_base - s_m` in degrees, for reference."""
+        return self.angle(xp) - self.k_m_and_shape_angle_from(xp)[1]
+
+    @aa.decorators.to_vector_yx
+    @aa.decorators.transform(rotate_back=True)
+    def deflections_yx_2d_from(self, grid: aa.type.Grid1D2DLike, xp=np, **kwargs) -> np.ndarray:
+        """The parent's deflections, evaluated in the frame rotated to the major axis and rotated back."""
+        return self._deflections_in_frame(grid=grid, xp=xp)
+
+    @aa.over_sample
+    @aa.decorators.to_array
+    @aa.decorators.transform
+    def convergence_2d_from(self, grid: aa.type.Grid1D2DLike, xp=np, **kwargs) -> np.ndarray:
+        """The parent's convergence, evaluated in the frame rotated to the major axis."""
+        return self._convergence_in_frame(grid=grid, xp=xp)

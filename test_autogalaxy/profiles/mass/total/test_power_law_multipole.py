@@ -103,3 +103,64 @@ def test__convergence_func__returns_zero_monopole():
 
     # A pure multipole encloses zero net mass.
     assert mp.mass_angular_within_circle_from(radius=2.0) == pytest.approx(0.0, 1e-9)
+
+
+def test__circular_multipole__shape_frame_equals_sky_frame_with_phi_m_from_shape_angle():
+    """
+    `PowerLawCircularMultipole` is `PowerLawMultipole` with the orientation given as the shape
+    angle from the power law's major axis: the same perturbation for phi_m = A - s_m, at any A.
+    """
+    import numpy as np
+    from autogalaxy import convert
+
+    grid = ag.Grid2DIrregular([[0.9, 0.4], [-0.6, 0.7], [0.3, -1.1], [1.3, 0.2]])
+    k_m, shape_angle = 0.05, 20.0
+    for m in (1, 3, 4):
+        for angle in (0.0, 30.0, 110.0):
+            shape = ag.mp.PowerLawCircularMultipole(
+                m=m,
+                centre=(0.1, -0.05),
+                ell_comps=convert.ell_comps_from(axis_ratio=0.6, angle=angle),
+                einstein_radius=1.2,
+                slope=2.2,
+                shape_multipole_comps=convert.multipole_comps_from(k_m, shape_angle, m),
+            )
+            sky = ag.mp.PowerLawMultipole(
+                m=m,
+                centre=(0.1, -0.05),
+                einstein_radius=1.2,
+                slope=2.2,
+                multipole_comps=convert.multipole_comps_from(k_m, angle - shape_angle, m),
+            )
+            np.testing.assert_allclose(
+                np.asarray(shape.deflections_yx_2d_from(grid=grid)),
+                np.asarray(sky.deflections_yx_2d_from(grid=grid)),
+                atol=1.0e-12,
+            )
+            np.testing.assert_allclose(
+                np.asarray(shape.convergence_2d_from(grid=grid)),
+                np.asarray(sky.convergence_2d_from(grid=grid)),
+                atol=1.0e-12,
+            )
+            assert shape.get_shape_angle() == pytest.approx(shape_angle)
+            assert shape.phi_m_from() == pytest.approx(angle - shape_angle)
+
+
+def test__circular_multipole__jax_matches_numpy():
+    import numpy as np
+    import jax.numpy as jnp
+    from autogalaxy import convert
+
+    grid = ag.Grid2DIrregular([[0.9, 0.4], [-0.6, 0.7]])
+    mp = ag.mp.PowerLawCircularMultipole(
+        m=3,
+        ell_comps=convert.ell_comps_from(axis_ratio=0.6, angle=30.0),
+        einstein_radius=1.2,
+        slope=2.2,
+        shape_multipole_comps=convert.multipole_comps_from(0.05, 20.0, 3),
+    )
+    np.testing.assert_allclose(
+        np.asarray(mp.deflections_yx_2d_from(grid=grid, xp=jnp)),
+        np.asarray(mp.deflections_yx_2d_from(grid=grid)),
+        atol=1.0e-12,
+    )

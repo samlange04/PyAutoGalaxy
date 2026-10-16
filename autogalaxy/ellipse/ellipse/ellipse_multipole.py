@@ -1,6 +1,6 @@
 import numpy as np
 from typing import Tuple
-from autogalaxy.convert import multipole_comps_from, multipole_k_m_and_phi_m_from
+from autogalaxy.convert import multipole_k_m_and_phi_m_from
 
 
 from autogalaxy.ellipse.ellipse.ellipse import Ellipse
@@ -18,9 +18,8 @@ def points_perturbed_from(points, ellipse: Ellipse, k_m, phi_m, m: int, xp=np) -
     moves to radius `r_ellipse(theta) + k_m cos(m (theta - phi_m))`, with `phi_m` measured like
     `A`, so `A - phi_m` is the shape angle. This is the contour family the mass side's
     `PowerLawEllipticalMultipole` deforms the power law's isodensity contours into (its tests
-    check the two coincide). The `comps_adjusted` re-alignment below is the algebra that makes
-    the code's `theta - A` phase come out as `theta - phi_m`; it is kept as it has always been
-    written.
+    check the two coincide). The expression below is what the former `comps_adjusted`
+    re-alignment algebra reduced to (checked to 1e-16 against it); the pinned tests hold.
 
     Parameters
     ----------
@@ -35,26 +34,14 @@ def points_perturbed_from(points, ellipse: Ellipse, k_m, phi_m, m: int, xp=np) -
     m
         The multipole order.
     """
-    symmetry = 360.0 / m
-    comps_adjusted = multipole_comps_from(
-        k_m,
-        symmetry - 2 * phi_m + (symmetry - (ellipse.angle(xp=xp) - phi_m)),
-        m,
-        xp=xp,
-    )
-
-    # 1) compute cartesian (polar) angle
     theta = xp.arctan2(points[:, 0], points[:, 1])
-
-    # 2) multipole in that same frame
-    delta_theta = m * (theta - ellipse.angle_radians(xp=xp))
-    radial = comps_adjusted[1] * xp.cos(delta_theta) + comps_adjusted[0] * xp.sin(delta_theta)
-
-    # 3) perturb along the true radial direction
-    x = points[:, 1] + radial * xp.cos(theta)
-    y = points[:, 0] + radial * xp.sin(theta)
-
-    return xp.stack(arrays=(y, x), axis=-1)
+    # The points carry the y flip of `Ellipse.y_from_major_axis_from`, which is why the sky
+    # orientation enters with a plus sign here; in the y-up frame this is k cos(m (theta - phi_m)).
+    radial = k_m * xp.cos(m * (theta + phi_m * xp.asarray(np.pi / 180.0)))
+    return xp.stack(
+        arrays=(points[:, 0] + radial * xp.sin(theta), points[:, 1] + radial * xp.cos(theta)),
+        axis=-1,
+    )
 
 
 
