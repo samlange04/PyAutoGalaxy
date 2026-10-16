@@ -198,7 +198,7 @@ class AnalysisEllipse(af.Analysis):
         ``EllipseMultipole`` are plain classes handled correctly by the generic
         ``register_instance_pytree``.
 
-        Note: ``Ellipse``, ``EllipseMultipole``, and ``EllipseMultipoleScaled`` may already have
+        Note: ``Ellipse``, ``EllipseMultipole``, ``EllipseMultipoleScaled`` and ``EllipseMultipoleShape`` may already have
         been registered by ``autofit.jax.pytrees.register_model`` (which uses its own
         ``_REGISTERED_INSTANCE_CLASSES`` set, independent of autoarray's
         ``_pytree_registered_classes``). The ``_safe_register`` helper checks both tracking sets
@@ -215,6 +215,7 @@ class AnalysisEllipse(af.Analysis):
         from autogalaxy.ellipse.ellipse.ellipse_multipole import (
             EllipseMultipole,
             EllipseMultipoleScaled,
+            EllipseMultipoleShape,
         )
 
         # autofit.jax.pytrees.register_model may have already registered Ellipse /
@@ -227,7 +228,7 @@ class AnalysisEllipse(af.Analysis):
         except ImportError:
             _af_registered = set()
 
-        for cls in (Ellipse, EllipseMultipole, EllipseMultipoleScaled):
+        for cls in (Ellipse, EllipseMultipole, EllipseMultipoleScaled, EllipseMultipoleShape):
             if cls in _af_registered:
                 _pytree_registered_classes.add(cls)
 
@@ -237,6 +238,7 @@ class AnalysisEllipse(af.Analysis):
         register_instance_pytree(Ellipse)
         register_instance_pytree(EllipseMultipole, no_flatten=("m",))
         register_instance_pytree(EllipseMultipoleScaled, no_flatten=("m",))
+        register_instance_pytree(EllipseMultipoleShape, no_flatten=("m",))
 
         _FIT_ELLIPSE_PYTREES_REGISTERED = True
 

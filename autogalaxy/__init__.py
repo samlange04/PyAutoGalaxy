@@ -66,6 +66,7 @@ from .ellipse.dataset_interp import DatasetInterp
 from .ellipse.ellipse.ellipse import Ellipse
 from .ellipse.ellipse.ellipse_multipole import EllipseMultipole
 from .ellipse.ellipse.ellipse_multipole import EllipseMultipoleScaled
+from .ellipse.ellipse.ellipse_multipole import EllipseMultipoleShape
 from .ellipse.fit_ellipse import FitEllipse
 from .ellipse.fit_ellipse import FitEllipseSummed
 from .ellipse.model.analysis import AnalysisEllipse

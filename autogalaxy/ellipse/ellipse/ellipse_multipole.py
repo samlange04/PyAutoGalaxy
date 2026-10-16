@@ -6,6 +6,58 @@ from autogalaxy.convert import multipole_comps_from, multipole_k_m_and_phi_m_fro
 from autogalaxy.ellipse.ellipse.ellipse import Ellipse
 
 
+def points_perturbed_from(points, ellipse: Ellipse, k_m, phi_m, m: int, xp=np) -> np.ndarray:
+    """
+    The (y,x) points of an ellipse perturbed by a multipole of order `m`, strength `k_m`
+    (arc-seconds) and sky orientation `phi_m` (degrees), shared by every ellipse multipole class.
+
+    The perturbation `k_m cos(m (theta - phi_m))` is added along the polar radial direction at
+    the polar angle `theta` of each point. In the y-up frame of the image (the frame the mass
+    profiles use; `Ellipse.y_from_major_axis_from` negates y and `DatasetInterp` undoes it when
+    it samples the image), a point at polar angle `theta` on an ellipse of position angle `A`
+    moves to radius `r_ellipse(theta) + k_m cos(m (theta - phi_m))`, with `phi_m` measured like
+    `A`, so `A - phi_m` is the shape angle. This is the contour family the mass side's
+    `PowerLawEllipticalMultipole` deforms the power law's isodensity contours into (its tests
+    check the two coincide). The `comps_adjusted` re-alignment below is the algebra that makes
+    the code's `theta - A` phase come out as `theta - phi_m`; it is kept as it has always been
+    written.
+
+    Parameters
+    ----------
+    points
+        The (y,x) coordinates of the ellipse that are perturbed.
+    ellipse
+        The ellipse the points lie on; only its position angle is used.
+    k_m
+        The multipole strength in arc-seconds (an absolute radial displacement).
+    phi_m
+        The multipole's sky orientation in degrees.
+    m
+        The multipole order.
+    """
+    symmetry = 360.0 / m
+    comps_adjusted = multipole_comps_from(
+        k_m,
+        symmetry - 2 * phi_m + (symmetry - (ellipse.angle(xp=xp) - phi_m)),
+        m,
+        xp=xp,
+    )
+
+    # 1) compute cartesian (polar) angle
+    theta = xp.arctan2(points[:, 0], points[:, 1])
+
+    # 2) multipole in that same frame
+    delta_theta = m * (theta - ellipse.angle_radians(xp=xp))
+    radial = comps_adjusted[1] * xp.cos(delta_theta) + comps_adjusted[0] * xp.sin(delta_theta)
+
+    # 3) perturb along the true radial direction
+    x = points[:, 1] + radial * xp.cos(theta)
+    y = points[:, 0] + radial * xp.sin(theta)
+
+    return xp.stack(arrays=(y, x), axis=-1)
+
+
+
 class EllipseMultipole:
     def __init__(
         self,
@@ -91,31 +143,10 @@ class EllipseMultipole:
         -------
         The (y,x) coordinates of the input points, which are perturbed by the multipole.
         """
-        symmetry = 360 / self.m
-        k_orig, phi_orig = multipole_k_m_and_phi_m_from(self.multipole_comps, self.m, xp=xp)
-        comps_adjusted = multipole_comps_from(
-            k_orig,
-            symmetry
-            - 2 * phi_orig
-            + (symmetry - (ellipse.angle(xp=xp) - phi_orig)),  # Re-align light to match mass
-            self.m,
-            xp=xp,
+        k_m, phi_m = multipole_k_m_and_phi_m_from(self.multipole_comps, self.m, xp=xp)
+        return points_perturbed_from(
+            points=points, ellipse=ellipse, k_m=k_m, phi_m=phi_m, m=self.m, xp=xp
         )
-
-        # 1) compute cartesian (polar) angle
-        theta = xp.arctan2(points[:, 0], points[:, 1])  # <- true polar angle
-
-        # 2) multipole in that same frame
-        delta_theta = self.m * (theta - ellipse.angle_radians(xp=xp))
-        radial = comps_adjusted[1] * xp.cos(delta_theta) + comps_adjusted[0] * xp.sin(
-            delta_theta
-        )
-
-        # 3) perturb along the true radial direction
-        x = points[:, 1] + radial * xp.cos(theta)
-        y = points[:, 0] + radial * xp.sin(theta)
-
-        return xp.stack((y, x), axis=-1)
 
 
 class EllipseMultipoleScaled(EllipseMultipole):
@@ -233,27 +264,82 @@ class EllipseMultipoleScaled(EllipseMultipole):
         k_scaled, phi = multipole_k_m_and_phi_m_from(
             multipole_comps=self.scaled_multipole_comps, m=self.m, xp=xp
         )
-        k = k_scaled * self.major_axis
-
-        symmetry = 360.0 / self.m
-        comps_adjusted = multipole_comps_from(
-            k,
-            symmetry - 2 * phi + (symmetry - (ellipse.angle(xp=xp) - phi)),
-            self.m,
+        return points_perturbed_from(
+            points=points,
+            ellipse=ellipse,
+            k_m=k_scaled * self.major_axis,
+            phi_m=phi,
+            m=self.m,
             xp=xp,
         )
 
-        # 1) compute cartesian (polar) angle
-        theta = xp.arctan2(points[:, 0], points[:, 1])
 
-        # 2) multipole in that same frame
-        delta_theta = self.m * (theta - ellipse.angle_radians(xp=xp))
-        radial = comps_adjusted[1] * xp.cos(delta_theta) + comps_adjusted[0] * xp.sin(
-            delta_theta
+class EllipseMultipoleShape(EllipseMultipoleScaled):
+    def __init__(
+        self,
+        m=4,
+        shape_multipole_comps: Tuple[float, float] = (0.0, 0.0),
+        major_axis: float = 1.0,
+    ):
+        r"""
+        The scaled multipole of an ellipse (`EllipseMultipoleScaled`, strength held as k/a),
+        parameterised by its strength and **shape angle** rather than its sky orientation.
+
+        `shape_multipole_comps = ((k/a) sin(m s_m), (k/a) cos(m s_m))`: the angle that
+        `convert.multipole_k_m_and_phi_m_from` returns from them is the shape angle `s_m`,
+        measured from the ellipse's major axis with the sign convention of `get_shape_angle`
+        (`s_m = phi_ellipse - phi_m`; for m=4, 0 is disky and +-45 degrees boxy). The sky
+        orientation is derived, `phi_m = phi_ellipse - s_m`, and the points are then perturbed
+        exactly as `EllipseMultipoleScaled` does.
+
+        A multipole is a deformation of an ellipse, so its orientation only means something
+        relative to that ellipse: sampling a sky angle couples it to the ellipse angle (rotating
+        the ellipse has to rotate the multipole to keep the same shape), whereas sampling `s_m`
+        keeps the shape fixed as the ellipse turns and gives the posterior over the shape
+        directly. This is the light-side counterpart of
+        `al.mp.PowerLawEllipticalMultipole`, which uses the same parameter with the same
+        meaning, so the two sides are compared in the same `(k/a, s_m)`.
+
+        Parameters
+        ----------
+        m
+            The multipole order.
+        shape_multipole_comps
+            The components encoding the scaled strength k/a and the shape angle s_m.
+        major_axis
+            The major axis of the ellipse this multipole perturbs, which scales k/a to k.
+        """
+        self.shape_multipole_comps = shape_multipole_comps
+        self.major_axis = major_axis
+        self.m = m
+
+    def k_m_and_shape_angle_from(self, xp=np) -> Tuple[float, float]:
+        """The scaled strength k/a and the shape angle s_m in degrees."""
+        return multipole_k_m_and_phi_m_from(
+            multipole_comps=self.shape_multipole_comps, m=self.m, xp=xp
         )
 
-        # 3) perturb along the true radial direction
-        x = points[:, 1] + radial * xp.cos(theta)
-        y = points[:, 0] + radial * xp.sin(theta)
+    def get_shape_angle(self, ellipse: Ellipse = None, xp=np) -> float:
+        """
+        The shape angle s_m, wrapped to +- 180/m degrees. It is a parameter of this class, so
+        the ellipse is not needed (accepted for interface compatibility).
+        """
+        period = 360.0 / self.m
+        return xp.mod(self.k_m_and_shape_angle_from(xp)[1] + period / 2.0, period) - period / 2.0
 
-        return xp.stack(arrays=(y, x), axis=-1)
+    def points_perturbed_from(
+        self, pixel_scale, points, ellipse: Ellipse, n_i: int = 0, xp=np
+    ) -> np.ndarray:
+        """
+        Returns the (y,x) coordinates of the input points perturbed by the multipole, with the
+        sky orientation `phi_m = phi_ellipse - s_m` taken from the ellipse being perturbed.
+        """
+        k_scaled, shape_angle = self.k_m_and_shape_angle_from(xp)
+        return points_perturbed_from(
+            points=points,
+            ellipse=ellipse,
+            k_m=k_scaled * self.major_axis,
+            phi_m=ellipse.angle(xp=xp) - shape_angle,
+            m=self.m,
+            xp=xp,
+        )
