@@ -39,6 +39,10 @@ def radial_and_angle_grid_from(
 
 
 class PowerLawMultipole(MassProfile):
+    derived_parameters = {
+        ("multipole_comps_0", "multipole_comps_1"): convert.derived_multipole_from
+    }
+
     r"""Angular multipole perturbation to a power-law total mass distribution.
 
     This profile provides only the multipole perturbation; it must be combined
@@ -327,6 +331,13 @@ class PowerLawMultipole(MassProfile):
 
 
 class PowerLawCircularMultipole(PowerLawMultipole):
+    derived_parameters = {
+        (
+            "shape_multipole_comps_0",
+            "shape_multipole_comps_1",
+        ): convert.derived_shape_multipole_from
+    }
+
     r"""The circular multipole of :class:`PowerLawMultipole`, parameterised like the elliptical one.
 
     The perturbation is the same circular convergence,
@@ -396,7 +407,10 @@ class PowerLawCircularMultipole(PowerLawMultipole):
     def get_shape_angle(self, base_profile=None, xp=np) -> float:
         """The shape angle `s_m`, wrapped to `[-180/m, 180/m)` degrees; a parameter here, so no base profile is needed."""
         period = 360.0 / self.m
-        return xp.mod(self.k_m_and_shape_angle_from(xp)[1] + period / 2.0, period) - period / 2.0
+        return (
+            xp.mod(self.k_m_and_shape_angle_from(xp)[1] + period / 2.0, period)
+            - period / 2.0
+        )
 
     def phi_m_from(self, xp=np) -> float:
         """The multipole's sky orientation `phi_m = phi_base - s_m` in degrees, for reference."""
@@ -404,13 +418,17 @@ class PowerLawCircularMultipole(PowerLawMultipole):
 
     @aa.decorators.to_vector_yx
     @aa.decorators.transform(rotate_back=True)
-    def deflections_yx_2d_from(self, grid: aa.type.Grid1D2DLike, xp=np, **kwargs) -> np.ndarray:
+    def deflections_yx_2d_from(
+        self, grid: aa.type.Grid1D2DLike, xp=np, **kwargs
+    ) -> np.ndarray:
         """The parent's deflections, evaluated in the frame rotated to the major axis and rotated back."""
         return self._deflections_in_frame(grid=grid, xp=xp)
 
     @aa.over_sample
     @aa.decorators.to_array
     @aa.decorators.transform
-    def convergence_2d_from(self, grid: aa.type.Grid1D2DLike, xp=np, **kwargs) -> np.ndarray:
+    def convergence_2d_from(
+        self, grid: aa.type.Grid1D2DLike, xp=np, **kwargs
+    ) -> np.ndarray:
         """The parent's convergence, evaluated in the frame rotated to the major axis."""
         return self._convergence_in_frame(grid=grid, xp=xp)

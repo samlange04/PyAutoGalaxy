@@ -2,6 +2,16 @@ label:
   label:
     alpha: \alpha
     angle_binary: \theta
+    axis_ratio: q
+    angle: \phi
+    magnitude: \gamma
+    k_m: k_{\rm m}
+    phi_m: \phi_{\rm m}
+    shape_angle: s_{\rm m}
+    k_3: k_{\rm 3}
+    phi_3: \phi_{\rm 3}
+    k_4: k_{\rm 4}
+    phi_4: \phi_{\rm 4}
     beta: \beta
     break_radius: \theta_{\rm B}
     centre_0: y

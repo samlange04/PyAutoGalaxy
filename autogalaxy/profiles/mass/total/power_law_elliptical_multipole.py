@@ -167,10 +167,18 @@ def harmonic_coefficients_from(
         The shape angle `s_m` in radians.
     """
     angles = xp.asarray(_ANGLES)
-    rho = axis_ratio / xp.sqrt(axis_ratio**2 * xp.cos(angles) ** 2 + xp.sin(angles) ** 2)
-    h = (slope - 1.0) * rho ** (slope - 2.0) * xp.cos(m * (angles + shape_angle_radians))
+    rho = axis_ratio / xp.sqrt(
+        axis_ratio**2 * xp.cos(angles) ** 2 + xp.sin(angles) ** 2
+    )
+    h = (
+        (slope - 1.0)
+        * rho ** (slope - 2.0)
+        * xp.cos(m * (angles + shape_angle_radians))
+    )
     scale = xp.asarray(_COEFF_SCALE)
-    return scale * (xp.asarray(_COS_N_THETA) @ h), scale * (xp.asarray(_SIN_N_THETA) @ h)
+    return scale * (xp.asarray(_COS_N_THETA) @ h), scale * (
+        xp.asarray(_SIN_N_THETA) @ h
+    )
 
 
 def _harmonic_sums_numpy(cos_theta, sin_theta, coeff_a, coeff_b, weights):
@@ -181,7 +189,10 @@ def _harmonic_sums_numpy(cos_theta, sin_theta, coeff_a, coeff_b, weights):
     for n in range(N_HARMONICS + 1):
         sum_1 += weights[n] * (coeff_a[n] * cos_n + coeff_b[n] * sin_n)
         sum_2 += weights[n] * n * (coeff_b[n] * cos_n - coeff_a[n] * sin_n)
-        cos_n, sin_n = cos_n * cos_theta - sin_n * sin_theta, sin_n * cos_theta + cos_n * sin_theta
+        cos_n, sin_n = (
+            cos_n * cos_theta - sin_n * sin_theta,
+            sin_n * cos_theta + cos_n * sin_theta,
+        )
     return sum_1, sum_2
 
 
@@ -204,7 +215,9 @@ def _harmonic_sums_jax(cos_theta, sin_theta, coeff_a, coeff_b, weights, xp):
         xp.zeros_like(cos_theta),
     )
     (_, _, sum_1, sum_2), _ = jax.lax.scan(
-        body, init, (coeff_a, coeff_b, weights, xp.asarray(_ORDERS, dtype=cos_theta.dtype))
+        body,
+        init,
+        (coeff_a, coeff_b, weights, xp.asarray(_ORDERS, dtype=cos_theta.dtype)),
     )
     return sum_1, sum_2
 
@@ -225,7 +238,9 @@ def harmonic_sums_from(cos_theta, sin_theta, coeff_a, coeff_b, weights, xp=np):
     return _harmonic_sums_numpy(cos_theta, sin_theta, coeff_a, coeff_b, weights)
 
 
-def polar_to_cartesian_yx(a_r, a_angle, polar_angle, xp=np) -> Tuple[np.ndarray, np.ndarray]:
+def polar_to_cartesian_yx(
+    a_r, a_angle, polar_angle, xp=np
+) -> Tuple[np.ndarray, np.ndarray]:
     """The `(y, x)` components of a vector given by its radial and tangential components."""
     return (
         a_r * xp.sin(polar_angle) + a_angle * xp.cos(polar_angle),
@@ -234,6 +249,13 @@ def polar_to_cartesian_yx(a_r, a_angle, polar_angle, xp=np) -> Tuple[np.ndarray,
 
 
 class PowerLawEllipticalMultipole(PowerLaw):
+    derived_parameters = {
+        (
+            "shape_multipole_comps_0",
+            "shape_multipole_comps_1",
+        ): convert.derived_shape_multipole_from
+    }
+
     r"""Elliptical multipole perturbation of an elliptical power-law mass distribution.
 
     The perturbation deforms the power law's elliptical isodensity contours exactly as
@@ -320,7 +342,10 @@ class PowerLawEllipticalMultipole(PowerLaw):
         quantity, so no base profile is needed.
         """
         period = 360.0 / self.m
-        return xp.mod(self.k_m_and_shape_angle_from(xp)[1] + period / 2.0, period) - period / 2.0
+        return (
+            xp.mod(self.k_m_and_shape_angle_from(xp)[1] + period / 2.0, period)
+            - period / 2.0
+        )
 
     def phi_m_from(self, xp=np) -> float:
         """The multipole's sky orientation `phi_m = phi_base - s_m` in degrees, for reference."""
@@ -395,7 +420,8 @@ class PowerLawEllipticalMultipole(PowerLaw):
         )
 
         return amplitude * xp.stack(
-            polar_to_cartesian_yx(a_r=a_r, a_angle=a_angle, polar_angle=theta, xp=xp), axis=-1
+            polar_to_cartesian_yx(a_r=a_r, a_angle=a_angle, polar_angle=theta, xp=xp),
+            axis=-1,
         )
 
     @aa.over_sample
@@ -409,7 +435,9 @@ class PowerLawEllipticalMultipole(PowerLaw):
         k_m, shape_angle = self.k_m_and_shape_angle_from(xp)
         r, theta = self._polar_grid(grid, xp)
         axis_ratio = self.axis_ratio(xp)
-        rho = axis_ratio / xp.sqrt(axis_ratio**2 * xp.cos(theta) ** 2 + xp.sin(theta) ** 2)
+        rho = axis_ratio / xp.sqrt(
+            axis_ratio**2 * xp.cos(theta) ** 2 + xp.sin(theta) ** 2
+        )
         return (
             self.einstein_radius_rescaled(xp)
             * k_m

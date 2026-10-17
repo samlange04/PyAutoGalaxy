@@ -1,12 +1,15 @@
 import numpy as np
 from typing import Tuple
 from autogalaxy.convert import multipole_k_m_and_phi_m_from
+from autogalaxy import convert
 
 
 from autogalaxy.ellipse.ellipse.ellipse import Ellipse
 
 
-def points_perturbed_from(points, ellipse: Ellipse, k_m, phi_m, m: int, xp=np) -> np.ndarray:
+def points_perturbed_from(
+    points, ellipse: Ellipse, k_m, phi_m, m: int, xp=np
+) -> np.ndarray:
     """
     The (y,x) points of an ellipse perturbed by a multipole of order `m`, strength `k_m`
     (arc-seconds) and sky orientation `phi_m` (degrees), shared by every ellipse multipole class.
@@ -39,13 +42,19 @@ def points_perturbed_from(points, ellipse: Ellipse, k_m, phi_m, m: int, xp=np) -
     # orientation enters with a plus sign here; in the y-up frame this is k cos(m (theta - phi_m)).
     radial = k_m * xp.cos(m * (theta + phi_m * xp.asarray(np.pi / 180.0)))
     return xp.stack(
-        arrays=(points[:, 0] + radial * xp.sin(theta), points[:, 1] + radial * xp.cos(theta)),
+        arrays=(
+            points[:, 0] + radial * xp.sin(theta),
+            points[:, 1] + radial * xp.cos(theta),
+        ),
         axis=-1,
     )
 
 
-
 class EllipseMultipole:
+    derived_parameters = {
+        ("multipole_comps_0", "multipole_comps_1"): convert.derived_multipole_from
+    }
+
     def __init__(
         self,
         m=4,
@@ -137,6 +146,13 @@ class EllipseMultipole:
 
 
 class EllipseMultipoleScaled(EllipseMultipole):
+    derived_parameters = {
+        (
+            "scaled_multipole_comps_0",
+            "scaled_multipole_comps_1",
+        ): convert.derived_scaled_multipole_from
+    }
+
     def __init__(
         self,
         m=4,
@@ -262,6 +278,13 @@ class EllipseMultipoleScaled(EllipseMultipole):
 
 
 class EllipseMultipoleShape(EllipseMultipoleScaled):
+    derived_parameters = {
+        (
+            "shape_multipole_comps_0",
+            "shape_multipole_comps_1",
+        ): convert.derived_shape_multipole_from
+    }
+
     def __init__(
         self,
         m=4,
@@ -312,7 +335,10 @@ class EllipseMultipoleShape(EllipseMultipoleScaled):
         the ellipse is not needed (accepted for interface compatibility).
         """
         period = 360.0 / self.m
-        return xp.mod(self.k_m_and_shape_angle_from(xp)[1] + period / 2.0, period) - period / 2.0
+        return (
+            xp.mod(self.k_m_and_shape_angle_from(xp)[1] + period / 2.0, period)
+            - period / 2.0
+        )
 
     def points_perturbed_from(
         self, pixel_scale, points, ellipse: Ellipse, n_i: int = 0, xp=np
