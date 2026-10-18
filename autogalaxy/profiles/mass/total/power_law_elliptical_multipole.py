@@ -98,9 +98,9 @@ taken from them.
 The perturbation is first order in `k_m`. The fractional density change is
 `k_m (gamma - 1) / rho(theta')`, largest on the minor axis where `1 / rho = 1 / q`, so for a
 flat lens and a strong multipole (`q = 0.3`, `k_m = 0.2`, `gamma = 2.5`) it reaches unity and
-the convergence can go negative there. Inside the sampling prior used for lens galaxies
-(`k_m` below about 0.1) and for `q` above about 0.4 it stays below a quarter; a fit that wants
-more than that is outside what a linear multipole means.
+the convergence can go negative there. At the isothermal slope it stays below a quarter for
+`k_m` below 0.1 and `q` above 0.4; a fit that wants more than that is outside what a linear
+multipole means.
 
 __Relation To `PowerLawMultipole`__
 
