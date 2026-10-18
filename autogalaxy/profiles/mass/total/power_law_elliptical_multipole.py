@@ -249,11 +249,11 @@ def polar_to_cartesian_yx(
 
 
 class PowerLawEllipticalMultipole(PowerLaw):
-    derived_parameters = {
+    latent_parameters = {
         (
             "shape_multipole_comps_0",
             "shape_multipole_comps_1",
-        ): convert.derived_shape_multipole_from
+        ): convert.latent_shape_multipole_from
     }
 
     r"""Elliptical multipole perturbation of an elliptical power-law mass distribution.
