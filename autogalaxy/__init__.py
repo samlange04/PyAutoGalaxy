@@ -125,7 +125,7 @@ from . import mock as m  # noqa
 from .util.shear_field import ShearYX2D
 from .util.shear_field import ShearYX2DIrregular
 from . import cosmology as cosmo
-from .gui.clicker import Clicker
+from .gui.clicker import Clicker, positions_sets_from_json, positions_sets_to_json
 from .gui.scribbler import Scribbler
 from .gui.display_util import mask_2d_regridded_from
 
