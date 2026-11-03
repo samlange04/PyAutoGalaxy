@@ -30,8 +30,8 @@ label:
     shape_multipole_comps_1: S_{\rm 2}
     flux: F
     gamma: \gamma
-    gamma_1: \gamma
-    gamma_2: \gamma
+    gamma_1: \gamma_{\rm 1}
+    gamma_2: \gamma_{\rm 2}
     inner_coefficient: \lambda_{\rm 1}
     inner_slope: t_{\rm 1}
     intensity: I_{\rm b}

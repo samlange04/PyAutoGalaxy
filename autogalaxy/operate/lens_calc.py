@@ -21,7 +21,7 @@ import importlib
 import logging
 import warnings
 import numpy as np
-from typing import List, Tuple, Union
+from typing import List, Optional, Tuple, Union
 
 from autonerves import conf
 
@@ -777,12 +777,15 @@ class LensCalc:
 
     def magnification_2d_via_hessian_from(self, grid, xp=np) -> aa.ArrayIrregular:
         """
-        Returns the 2D magnification map of lensing object, which is computed from the 2D deflection angle map
-        via the Hessian using the expressions (see equation 60 https://inspirehep.net/literature/419263):
+        Returns the signed 2D magnification of the lensing object, which is computed from the 2D deflection angle
+        map via the Hessian using the expressions (see equation 60 https://inspirehep.net/literature/419263):
 
-        `magnification = 1.0 / det(Jacobian) = 1.0 / abs((1.0 - convergence)**2.0 - shear**2.0)`
-        `magnification = (1.0 - hessian_{0,0}) * (1.0 - hessian_{1, 1)) - hessian_{0,1}*hessian_{1,0}`
-        `magnification = (1.0 - hessian_xx) * (1.0 - hessian_yy)) - hessian_xy*hessian_yx`
+        `magnification = 1.0 / det(A)`
+        `det(A) = (1.0 - hessian_xx) * (1.0 - hessian_yy) - hessian_xy * hessian_yx`
+
+        No absolute value is taken: the sign of the returned magnification is the image parity (positive for
+        images at minima or maxima of the arrival-time surface, negative for saddle-point images). Take `abs()`
+        for the unsigned magnification.
 
         By going via the Hessian, the magnification can be calculated at any (y,x) coordinate, therefore using either a
         2D uniform or irregular grid.
@@ -804,6 +807,247 @@ class LensCalc:
         if xp is np:
             return aa.ArrayIrregular(values=1.0 / det_A)
         return 1.0 / det_A
+
+    def _sub_pixel_magnifications_from(self, mask: aa.Mask2D, sub_size: int):
+        """
+        The signed Hessian magnification at the centre of every sub-pixel of the mask's unmasked pixels, and the area
+        of one sub-pixel, for the area magnification calculations below.
+        """
+        grid = aa.Grid2D.from_mask(mask=mask, over_sample_size=sub_size)
+
+        sub_pixel_centres = aa.Grid2DIrregular(
+            values=np.asarray(grid.over_sampled.array)
+        )
+
+        magnifications = np.asarray(
+            self.magnification_2d_via_hessian_from(grid=sub_pixel_centres)
+        )
+
+        # From the sub-pixels actually generated, not `sub_size`: the over-sampling can be capped (e.g. to 2
+        # under PYAUTO_SMALL_DATASETS=1), and the areas must still sum to the unmasked pixels' area.
+        sub_pixel_area = (
+            mask.pixel_scales[0]
+            * mask.pixel_scales[1]
+            * grid.shape_slim
+            / sub_pixel_centres.shape[0]
+        )
+
+        return magnifications, sub_pixel_area
+
+    def source_plane_area_from(self, mask: aa.Mask2D, sub_size: int = 4) -> float:
+        """
+        Returns the area of the source-plane region that the unmasked pixels of an image-plane mask map from.
+
+        Each small image-plane area `dA` maps from a source-plane area `dA / |mu|`, where `mu` is the local
+        magnification. Splitting every unmasked pixel into `sub_size x sub_size` sub-pixels and summing their areas
+        divided by the Hessian magnification at their centres gives the source-plane area (Eq. 7 of the LEGGOS II
+        paper, arXiv:2606.20804):
+
+        `A_src = sum_i A_pix,i / |mu_i|`
+
+        For a mask that covers one lensed image of a source (e.g. an arc), this is the area of the part of the source
+        that forms that image, which links the area magnification to the physical size of the source.
+
+        A mask covering several images of the same source counts that source once per image; use
+        `area_magnification_list_from` to split it into its images first.
+
+        Parameters
+        ----------
+        mask
+            The image-plane mask whose unmasked pixels define the region (e.g. one image of an arc).
+        sub_size
+            Each unmasked pixel is split into `sub_size x sub_size` sub-pixels, at whose centres the magnification is
+            evaluated. Increase it until the result converges, which matters most for pixels close to a critical
+            curve, where the magnification changes rapidly.
+        """
+        magnifications, sub_pixel_area = self._sub_pixel_magnifications_from(
+            mask=mask, sub_size=sub_size
+        )
+
+        return float(np.sum(sub_pixel_area / np.abs(magnifications)))
+
+    def area_magnification_from(self, mask: aa.Mask2D, sub_size: int = 4) -> float:
+        """
+        Returns the area magnification of the image-plane region defined by a mask: the area of the region divided by
+        the area of the source-plane region it maps from (Eq. 6 of the LEGGOS II paper, arXiv:2606.20804):
+
+        `mu_area = A_img / A_src`,  `A_src = sum_i A_pix,i / |mu_i|`
+
+        This is the standard magnification of an arc in cluster lensing. It needs only the local magnification map
+        (no source model and no forward ray-shooting of the source shape), and it is unsigned.
+
+        The mask must cover ONE lensed image: for a mask spanning several images of the same source, `A_src` counts
+        the source once per image and the ratio is not the magnification of any image. Use
+        `area_magnification_list_from` to split such a mask into its images.
+
+        Parameters
+        ----------
+        mask
+            The image-plane mask whose unmasked pixels define the region (e.g. one image of an arc).
+        sub_size
+            Each unmasked pixel is split into `sub_size x sub_size` sub-pixels, at whose centres the magnification is
+            evaluated (see `source_plane_area_from`).
+        """
+        magnifications, sub_pixel_area = self._sub_pixel_magnifications_from(
+            mask=mask, sub_size=sub_size
+        )
+
+        image_plane_area = sub_pixel_area * magnifications.shape[0]
+        source_plane_area = np.sum(sub_pixel_area / np.abs(magnifications))
+
+        return float(image_plane_area / source_plane_area)
+
+    def image_masks_from(self, mask: aa.Mask2D) -> List[aa.Mask2D]:
+        """
+        Splits the unmasked pixels of an image-plane mask into the separate lensed images they contain.
+
+        Images of a source are separated by critical curves, across which the magnification changes sign (the image
+        parity flips). Pixels are grouped by the sign of the Hessian magnification at their centres, and each group
+        is split into connected regions (pixels sharing an edge). Each region is returned as its own mask, largest
+        first.
+
+        Two images of the same parity that touch, or one image cut by the mask edge into separate pieces, are not
+        distinguished by this rule; check the returned masks for such cases.
+
+        Parameters
+        ----------
+        mask
+            The image-plane mask whose unmasked pixels contain one or more lensed images.
+        """
+        from scipy import ndimage
+
+        grid = aa.Grid2D.from_mask(mask=mask, over_sample_size=1)
+
+        magnifications = np.asarray(
+            self.magnification_2d_via_hessian_from(
+                grid=aa.Grid2DIrregular(values=np.asarray(grid.array))
+            )
+        )
+
+        unmasked = ~np.asarray(mask)
+        parity = np.zeros(mask.shape_native)
+        parity[unmasked] = np.sign(magnifications)
+
+        image_masks = []
+
+        for sign in (1.0, -1.0):
+            labels, total = ndimage.label(parity == sign)
+
+            for label in range(1, total + 1):
+                image_masks.append(
+                    aa.Mask2D(
+                        mask=labels != label,
+                        pixel_scales=mask.pixel_scales,
+                        origin=mask.origin,
+                    )
+                )
+
+        return sorted(
+            image_masks,
+            key=lambda image_mask: np.sum(~np.asarray(image_mask)),
+            reverse=True,
+        )
+
+    def area_magnification_list_from(
+        self, mask: aa.Mask2D, sub_size: int = 4
+    ) -> List[float]:
+        """
+        Returns the area magnification of every lensed image in an image-plane mask, in the order of
+        `image_masks_from` (largest image first).
+
+        The mask is split into its images with `image_masks_from`, and `area_magnification_from` is computed for each.
+
+        Parameters
+        ----------
+        mask
+            The image-plane mask whose unmasked pixels contain one or more lensed images.
+        sub_size
+            Each unmasked pixel is split into `sub_size x sub_size` sub-pixels, at whose centres the magnification is
+            evaluated (see `source_plane_area_from`).
+        """
+        return [
+            self.area_magnification_from(mask=image_mask, sub_size=sub_size)
+            for image_mask in self.image_masks_from(mask=mask)
+        ]
+
+    def source_plane_magnification_from(
+        self,
+        mask: aa.Mask2D,
+        source_shape_native: Tuple[int, int] = (50, 50),
+        source_extent: Optional[Tuple[float, float, float, float]] = None,
+        sub_size: int = 16,
+    ) -> aa.Array2D:
+        """
+        Returns the source-plane magnification on a uniform grid of square source-plane pixels.
+
+        Every unmasked pixel of `mask` is split into `sub_size x sub_size` sub-pixels, which are traced to the source
+        plane (the grid minus the deflection angles). The image-plane area landing in each square source-plane pixel,
+        divided by that pixel's area, is its magnification: how much the lens magnifies that region of the source,
+        summed over all of its images. It is the square-pixel counterpart of a pixelized source's
+        `Mapper.mesh_magnification`.
+
+        The map is a count of traced sub-pixels, so it is noisy where few land in a source pixel: a source pixel of
+        magnification `mu` and side `s` receives about `mu * s**2 / (pixel_scale / sub_size)**2` of them. The
+        defaults give a few hundred for `mu ~ 5` on a 0.1" image over a ~2.5" source-plane box.
+
+        Only image-plane area inside `mask` is counted, so the mask should contain every image of the source region
+        of interest; a source pixel whose images fall partly outside it is underestimated. Source pixels no image
+        area lands in have a magnification of zero.
+
+        Parameters
+        ----------
+        mask
+            The image-plane mask whose unmasked area is traced to the source plane.
+        source_shape_native
+            The number of square source-plane pixels along (y, x). The pixels are square, so the shorter side of the
+            extent is padded.
+        source_extent
+            The `[xmin, xmax, ymin, ymax]` of the source-plane grid. `None` uses the box containing the central 98%
+            of the traced sub-pixels along each axis.
+        sub_size
+            The number of sub-pixels per image pixel along each axis.
+        """
+        image_grid = aa.Grid2D.from_mask(mask=mask, over_sample_size=sub_size)
+        sub_grid = np.asarray(image_grid.over_sampled.array)
+
+        deflections = self.deflections_yx_2d_from(
+            grid=aa.Grid2DIrregular(values=sub_grid)
+        )
+        traced = sub_grid - np.asarray(deflections)
+
+        if source_extent is None:
+            y_lo, y_hi = np.percentile(traced[:, 0], [1.0, 99.0])
+            x_lo, x_hi = np.percentile(traced[:, 1], [1.0, 99.0])
+        else:
+            x_lo, x_hi, y_lo, y_hi = source_extent
+
+        pixel_scale = max(
+            (y_hi - y_lo) / source_shape_native[0],
+            (x_hi - x_lo) / source_shape_native[1],
+        )
+        origin = (0.5 * (y_lo + y_hi), 0.5 * (x_lo + x_hi))
+        half_y = 0.5 * pixel_scale * source_shape_native[0]
+        half_x = 0.5 * pixel_scale * source_shape_native[1]
+
+        sub_area = mask.pixel_scales[0] * mask.pixel_scales[1] / sub_size**2
+
+        image_area, _, _ = np.histogram2d(
+            traced[:, 0],
+            traced[:, 1],
+            bins=source_shape_native,
+            range=[
+                [origin[0] - half_y, origin[0] + half_y],
+                [origin[1] - half_x, origin[1] + half_x],
+            ],
+            weights=np.full(traced.shape[0], sub_area),
+        )
+
+        # `histogram2d` puts the lowest y in its first row; an `Array2D` puts the highest y first.
+        return aa.Array2D.no_mask(
+            values=image_area[::-1, :] / pixel_scale**2,
+            pixel_scales=float(pixel_scale),
+            origin=origin,
+        )
 
     def contour_list_from(self, grid, contour_array):
         grid_contour = aa.Grid2DContour(
@@ -1937,3 +2181,167 @@ class LensCalc:
         # some seeds diverged.
         area = jnp.max(area_per_seed)
         return jnp.sqrt(area / jnp.pi)
+
+
+def mass_angular_within_circle_via_grid_from(
+    mass_obj,
+    radius: float,
+    centre: Tuple[float, float],
+    grid: aa.type.Grid2DLike,
+    sub_size_interior: int = 8,
+    sub_size_edge: int = 16,
+    sub_size_centre: int = 64,
+    centre_refine_pixels: float = 2.0,
+) -> float:
+    """
+    Returns the projected mass inside a circle, in convergence (angular) units, by integrating the
+    convergence of ``mass_obj`` over a uniform grid.
+
+    The convention is: projected mass inside a circle of ``radius`` about ``centre``, in convergence
+    (angular) units (i.e. the integral of the dimensionless convergence over the aperture area, in
+    units of arc-seconds squared), grid-integrated so it is defined for any convergence object
+    including a ``Basis``. Converting to a physical mass (multiplying by the critical surface
+    density) is the caller's job.
+
+    Unlike ``MassProfile.mass_angular_within_circle_from``, which integrates a radial
+    ``convergence_func`` by quadrature about the profile's own centre, this function only requires
+    ``mass_obj`` to expose ``convergence_2d_from(grid=...)``, so it works for a ``MassProfile``, a
+    ``Basis``, a ``Galaxy`` or a ``Galaxies``, and the aperture centre is free.
+
+    The scheme is a weighted sum of the convergence over the pixels of an unmasked uniform grid
+    with the same shape, pixel scales and origin as ``grid``:
+
+    - pixels lying entirely inside the circle are split into
+      ``sub_size_interior x sub_size_interior`` sub-pixels, each contributing its convergence times
+      the sub-pixel area (a modest sub-grid removes the midpoint-rule bias of a convex convergence
+      such as 1/r away from the centre);
+    - pixels crossing the circle edge are split into ``sub_size_edge x sub_size_edge`` sub-pixels,
+      each weighted by the fraction of its area inside the circle (a linear ramp one sub-pixel
+      wide across the edge, exactly 1 or 0 away from it) times the sub-pixel area;
+    - pixels within ``centre_refine_pixels`` pixel scales of ``centre`` are split into
+      ``sub_size_centre x sub_size_centre`` sub-pixels, so that a central cusp (e.g. the 1/r cusp
+      of an isothermal profile) converges.
+
+    All points are evaluated in a single ``convergence_2d_from`` call on a ``Grid2DIrregular``.
+    The input grid's mask is ignored (only its geometry is used), but the circle must lie within
+    the grid's extent.
+
+    Parameters
+    ----------
+    mass_obj
+        Any object with a ``convergence_2d_from(grid=...)`` method (e.g. a ``MassProfile``,
+        ``Basis``, ``Galaxy`` or ``Galaxies``).
+    radius
+        The radius of the circular aperture, in arc-seconds.
+    centre
+        The (y,x) centre of the circular aperture, in arc-seconds.
+    grid
+        A uniform ``Grid2D`` whose shape, pixel scales and origin define the integration pixels.
+    sub_size_interior
+        The sub-grid size used for pixels entirely inside the circle (away from ``centre``).
+    sub_size_edge
+        The sub-grid size used to refine pixels crossing the circle edge.
+    sub_size_centre
+        The sub-grid size used to refine pixels near ``centre``.
+    centre_refine_pixels
+        Pixels whose nearest point lies within this many (largest) pixel scales of ``centre`` are
+        refined with ``sub_size_centre``.
+
+    Returns
+    -------
+    The projected mass inside the circle, in convergence (angular) units.
+    """
+    pixel_scales = grid.mask.pixel_scales
+    shape_native = grid.mask.shape_native
+    origin = grid.mask.origin
+
+    full_grid = aa.Grid2D.uniform(
+        shape_native=shape_native,
+        pixel_scales=pixel_scales,
+        origin=origin,
+        over_sample_size=1,
+    )
+
+    pixel_y = full_grid.array[:, 0]
+    pixel_x = full_grid.array[:, 1]
+
+    half_y = pixel_scales[0] / 2.0
+    half_x = pixel_scales[1] / 2.0
+
+    centre_y, centre_x = float(centre[0]), float(centre[1])
+
+    if (
+        centre_y + radius > pixel_y.max() + half_y
+        or centre_y - radius < pixel_y.min() - half_y
+        or centre_x + radius > pixel_x.max() + half_x
+        or centre_x - radius < pixel_x.min() - half_x
+    ):
+        raise ValueError(
+            "mass_angular_within_circle_via_grid_from: the circle of radius "
+            f"{radius} about centre {centre} extends beyond the extent of the input grid; "
+            "use a larger grid."
+        )
+
+    offset_y = np.abs(pixel_y - centre_y)
+    offset_x = np.abs(pixel_x - centre_x)
+
+    distance_min = np.hypot(
+        np.maximum(offset_y - half_y, 0.0), np.maximum(offset_x - half_x, 0.0)
+    )
+    distance_max = np.hypot(offset_y + half_y, offset_x + half_x)
+
+    is_outside = distance_min >= radius
+    is_inside = distance_max <= radius
+    is_edge = ~is_outside & ~is_inside
+    is_centre = ~is_outside & (distance_min <= centre_refine_pixels * max(pixel_scales))
+
+    sub_size = np.full(pixel_y.shape[0], int(sub_size_interior), dtype=int)
+    sub_size[is_edge] = np.maximum(sub_size[is_edge], sub_size_edge)
+    sub_size[is_centre] = np.maximum(sub_size[is_centre], sub_size_centre)
+
+    pixel_area = pixel_scales[0] * pixel_scales[1]
+
+    points_list = []
+    weights_list = []
+
+    for size in np.unique(sub_size[~is_outside]):
+        refine = ~is_outside & (sub_size == size)
+
+        fractions = (np.arange(size) + 0.5) / size - 0.5
+        sub_offset_y, sub_offset_x = np.meshgrid(
+            fractions * pixel_scales[0], fractions * pixel_scales[1], indexing="ij"
+        )
+
+        sub_y = (pixel_y[refine][:, None] + sub_offset_y.ravel()[None, :]).ravel()
+        sub_x = (pixel_x[refine][:, None] + sub_offset_x.ravel()[None, :]).ravel()
+
+        sub_area = pixel_area / size**2
+
+        # Fraction of each sub-pixel inside the circle, approximated by a linear ramp of width
+        # one sub-pixel across the circle edge (exactly 1 or 0 away from the edge).
+        fraction = np.clip(
+            0.5
+            + (radius - np.hypot(sub_y - centre_y, sub_x - centre_x))
+            / np.sqrt(sub_area),
+            0.0,
+            1.0,
+        )
+
+        inside = fraction > 0.0
+
+        points_list.append(np.stack([sub_y[inside], sub_x[inside]], axis=-1))
+        weights_list.append(fraction[inside] * sub_area)
+
+    if sum(points.shape[0] for points in points_list) == 0:
+        return 0.0
+
+    points = np.concatenate(points_list, axis=0)
+    weights = np.concatenate(weights_list)
+
+    convergence = mass_obj.convergence_2d_from(grid=aa.Grid2DIrregular(values=points))
+
+    convergence = np.asarray(
+        convergence.array if hasattr(convergence, "array") else convergence
+    )
+
+    return float(np.sum(convergence * weights))

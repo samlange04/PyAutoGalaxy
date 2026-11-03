@@ -249,13 +249,6 @@ def polar_to_cartesian_yx(
 
 
 class PowerLawEllipticalMultipole(PowerLaw):
-    latent_parameters = {
-        (
-            "shape_multipole_comps_0",
-            "shape_multipole_comps_1",
-        ): convert.latent_shape_multipole_from
-    }
-
     r"""Elliptical multipole perturbation of an elliptical power-law mass distribution.
 
     The perturbation deforms the power law's elliptical isodensity contours exactly as
@@ -310,6 +303,13 @@ class PowerLawEllipticalMultipole(PowerLaw):
 
     galaxy = al.Galaxy(redshift=0.5, mass=mass, multipole=multipole)
     """
+
+    latent_parameters = {
+        (
+            "shape_multipole_comps_0",
+            "shape_multipole_comps_1",
+        ): convert.latent_shape_multipole_from
+    }
 
     def __init__(
         self,

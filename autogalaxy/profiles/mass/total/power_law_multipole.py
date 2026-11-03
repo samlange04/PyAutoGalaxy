@@ -3,7 +3,8 @@ from typing import Tuple
 
 import autoarray as aa
 
-from autogalaxy import convert
+from autogalaxy import convert, exc
+from autoarray.validate import is_concrete_scalar
 
 from autogalaxy.profiles.mass.abstract.abstract import MassProfile
 from autogalaxy.profiles.mass.total import PowerLaw
@@ -39,10 +40,6 @@ def radial_and_angle_grid_from(
 
 
 class PowerLawMultipole(MassProfile):
-    latent_parameters = {
-        ("multipole_comps_0", "multipole_comps_1"): convert.latent_multipole_from
-    }
-
     r"""Angular multipole perturbation to a power-law total mass distribution.
 
     This profile provides only the multipole perturbation; it must be combined
@@ -69,6 +66,13 @@ class PowerLawMultipole(MassProfile):
     integrates to zero over all angular positions; the net mass contribution is
     therefore zero.
 
+    The ``m=1, slope=2`` combination is not supported by this power-law
+    expression: its denominator vanishes. The isothermal dipole requires a
+    separate logarithmic potential (Chu et al. 2013, equations 5, 8 and 9).
+    Concrete parameters are rejected at construction. For a free/traced slope,
+    constrain its support to exclude 2 when using ``m=1``; constructor guards
+    do not impose constraints inside a JAX trace.
+
     Parameters
     ----------
     m : int
@@ -85,7 +89,7 @@ class PowerLawMultipole(MassProfile):
 
     References
     ----------
-    Chu, Hu & Kneib (2013), ApJ, 765, 134.  arXiv:1302.5482
+    Chu, Lin, Li & Kang (2013), ApJ, 765, 134.  arXiv:1302.5482
     Evans & Witt (2003), MNRAS, 345, 1351.
 
     Examples
@@ -118,6 +122,14 @@ class PowerLawMultipole(MassProfile):
     )
     """
 
+    latent_parameters = {
+        ("multipole_comps_0", "multipole_comps_1"): convert.latent_multipole_from
+    }
+
+    latent_parameters = {
+        ("multipole_comps_0", "multipole_comps_1"): convert.latent_multipole_from
+    }
+
     def __init__(
         self,
         m=4,
@@ -129,6 +141,12 @@ class PowerLawMultipole(MassProfile):
         super().__init__(centre=centre, ell_comps=(0.0, 0.0))
 
         self.m = int(m)
+        if self.m == 1 and is_concrete_scalar(slope) and slope == 2.0:
+            raise exc.ModelParameterException(
+                "PowerLawMultipole m=1 / slope=2 is degenerate: the power-law "
+                "denominator vanishes. The isothermal dipole requires a separate "
+                "logarithmic potential; exclude slope=2 from a free m=1 model."
+            )
 
         self.einstein_radius = einstein_radius
         self.slope = slope
@@ -331,13 +349,6 @@ class PowerLawMultipole(MassProfile):
 
 
 class PowerLawCircularMultipole(PowerLawMultipole):
-    latent_parameters = {
-        (
-            "shape_multipole_comps_0",
-            "shape_multipole_comps_1",
-        ): convert.latent_shape_multipole_from
-    }
-
     r"""The circular multipole of :class:`PowerLawMultipole`, parameterised like the elliptical one.
 
     The perturbation is the same circular convergence,
@@ -373,6 +384,13 @@ class PowerLawCircularMultipole(PowerLawMultipole):
     shape_multipole_comps : (float, float)
         :math:`(k_m \sin m s_m,\, k_m \cos m s_m)`.
     """
+
+    latent_parameters = {
+        (
+            "shape_multipole_comps_0",
+            "shape_multipole_comps_1",
+        ): convert.latent_shape_multipole_from
+    }
 
     def __init__(
         self,

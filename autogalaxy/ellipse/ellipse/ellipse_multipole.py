@@ -1,7 +1,7 @@
 import numpy as np
 from typing import Tuple
-from autogalaxy.convert import multipole_k_m_and_phi_m_from
 from autogalaxy import convert
+from autogalaxy.convert import multipole_comps_from, multipole_k_m_and_phi_m_from
 
 
 from autogalaxy.ellipse.ellipse.ellipse import Ellipse

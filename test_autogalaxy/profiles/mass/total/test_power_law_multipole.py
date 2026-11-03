@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 
 import autogalaxy as ag
@@ -164,3 +165,14 @@ def test__circular_multipole__jax_matches_numpy():
         np.asarray(mp.deflections_yx_2d_from(grid=grid)),
         atol=1.0e-12,
     )
+@pytest.mark.parametrize("slope", [2, 2.0, np.float64(2.0)])
+def test_isothermal_dipole_rejected_at_construction(slope):
+    with pytest.raises(ag.exc.ModelParameterException, match="m=1 / slope=2"):
+        ag.mp.PowerLawMultipole(m=1, slope=slope, multipole_comps=(0.01, 0.0))
+
+
+@pytest.mark.parametrize("m,slope", [(1, 1.9), (1, 2.1), (2, 2.0), (4, 2.0)])
+def test_supported_multipoles_remain_finite(m, slope):
+    profile = ag.mp.PowerLawMultipole(m=m, slope=slope, multipole_comps=(0.01, 0.0))
+    grid = ag.Grid2DIrregular([(0.1, 0.2), (-0.3, 0.4)])
+    assert np.isfinite(profile.deflections_yx_2d_from(grid).array).all()
