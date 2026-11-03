@@ -65,12 +65,25 @@ extlinks = {"pypi": ("https://pypi.org/project/%s/", "")}
 
 intersphinx_mapping = {
     "python": ("https://docs.python.org/3", None),
+    # PyAutoFit owns the non-linear searches; api/modeling.rst links to its
+    # generated capability matrix (search_capability_matrix).
+    "autofit": ("https://pyautofit.readthedocs.io/en/latest", None),
     "sphinx": ("https://www.sphinx-doc.org/en/master", None),
 }
 
 # -- Options for TODOs -------------------------------------------------------
 
 todo_include_todos = True
+
+# -- Options for copybutton --------------------------------------------------
+
+# The default selector is "div.highlight pre" (code blocks only). The second
+# entry adds the natural-language prompt blocks: any blockquote wrapped in a
+# `:::{container} nl-prompt` aside gets its own copy button, so a reader can
+# lift the prompt straight into an AI coding agent. The button is inserted as a
+# sibling of the blockquote, inside the container, and copies the blockquote's
+# innerText (the plain prompt, without the Markdown "> " markers).
+copybutton_selector = "div.highlight pre, .nl-prompt blockquote"
 
 # -- Options for Markdown files ----------------------------------------------
 
@@ -125,7 +138,7 @@ add_function_parentheses = False
 language = "en"
 
 html_static_path = ["_static"]
-html_css_files = ["pyauto.css"]
+html_css_files = ["pyauto.css", "pyautogalaxy.css"]
 
 html_theme_options = {
     "light_css_variables": {

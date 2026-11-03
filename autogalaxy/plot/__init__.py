@@ -10,6 +10,7 @@ from autogalaxy.util.plot_utils import plot_array, plot_grid, fits_array
 
 from autoarray.dataset.plot.imaging_plots import (
     subplot_imaging_dataset,
+    subplot_imaging_dataset_intro,
     subplot_imaging_dataset_list,
     fits_imaging,
 )
@@ -29,6 +30,11 @@ from autogalaxy.galaxy.plot.galaxy_plots import (
 from autogalaxy.galaxy.plot.galaxies_plots import (
     subplot_galaxies,
     subplot_galaxy_images,
+    plot_magnification_2d,
+    plot_magnification_source_plane,
+    plot_magnification_source_plane_grid,
+    plot_magnification_uncertainty_2d,
+    magnification_fractional_error_2d_from,
 )
 
 from autogalaxy.galaxy.plot.adapt_plots import (
