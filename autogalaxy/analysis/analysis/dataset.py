@@ -2,6 +2,8 @@ import logging
 import numpy as np
 from typing import Optional, Union
 
+from astropy.io.fits import HDUList
+
 from autonerves.dictable import to_dict, output_to_json
 
 import autofit as af
@@ -10,14 +12,16 @@ import autoarray as aa
 from autogalaxy.analysis.adapt_images.adapt_images import AdaptImages
 from autogalaxy.cosmology.model import LensingCosmology
 from autogalaxy.analysis.analysis.analysis import Analysis
+from autogalaxy.analysis.analysis.setup import AnalysisSetupMixin
 from autogalaxy.analysis.result import ResultDataset
+from autogalaxy.analysis import setup_util
 
 logger = logging.getLogger(__name__)
 
 logger.setLevel(level="INFO")
 
 
-class AnalysisDataset(Analysis):
+class AnalysisDataset(AnalysisSetupMixin, Analysis):
     # Lensing latents (e.g. effective Einstein radius via
     # `LensCalc.einstein_radius_jit_from`) call into `jax_zero_contour.ZeroSolver`,
     # which upstream documents as incompatible with `jax.vmap` (uses
@@ -35,6 +39,7 @@ class AnalysisDataset(Analysis):
         settings: aa.Settings = None,
         title_prefix: str = None,
         use_jax: bool = True,
+        setup=None,
         **kwargs,
     ):
         """
@@ -59,12 +64,30 @@ class AnalysisDataset(Analysis):
         title_prefix
             A string that is added before the title of all figures output by visualization, for example to
             put the name of the dataset and galaxy in the title.
+        use_jax
+            Whether the likelihood is evaluated with JAX. It is honoured as given when `setup` is `None`; a
+            resolved `setup` sets the backend instead.
+        setup
+            The compute setup of the likelihood (backend, device, operator, precision, transformer): `None`,
+            `"auto"`, an `aa.Setup` or a setup_id string such as `"numba_cpu_sparse_fp64"`. It is resolved in
+            `modify_before_fit`, because the rule key needs the model (pixelization mesh or MGE):
+
+            - `None` (the default): nothing changes; one log line reports what `"auto"` would choose.
+            - `"auto"`: `aa.Setup.auto` chooses the designated setup for the likelihood and hardware
+              (`PYAUTO_SETUP=<setup_id>` overrides it).
+            - An `aa.Setup` or setup_id string: that setup is used as given.
+
+            A resolved setup sets the analysis backend, is applied to the dataset (`dataset.apply_setup`),
+            checked for an operator / backend mismatch, pins the thread pools, is logged as a banner line and
+            is written to `files/setup.json`.
         """
         super().__init__(
             cosmology=cosmology,
             use_jax=use_jax,
             **kwargs,
         )
+
+        self._init_setup(setup)
 
         self.dataset = dataset
         self.adapt_images = adapt_images
@@ -92,6 +115,13 @@ class AnalysisDataset(Analysis):
             the imaging data.
         """
 
+        # The setup is resolved first: applying it may rebuild the dataset, so the grids below are
+        # preloaded on the dataset the likelihood will use. Its log lines are kept until the end, so
+        # anything the preloading warns comes before them and they sit with the fit's `Parallel:` /
+        # `Estimate:` lines.
+
+        self.resolve_setup(model=model, log_banner=False)
+
         # Ensures preloaded in memory so repeated calls are fast
 
         self.dataset.grids.lp
@@ -113,7 +143,51 @@ class AnalysisDataset(Analysis):
 
         super().modify_before_fit(paths=paths, model=model)
 
+        self.log_setup_banner()
+
         return self
+
+    @staticmethod
+    def _setup_environment():
+        """
+        The detected hardware (`autonerves.environment.Environment`), or `None` if detection fails
+        (kept for backwards compatibility; see `setup_util.setup_environment`).
+        """
+        return setup_util.setup_environment()
+
+    def setup_key_and_note_from(self, model: af.Collection):
+        """
+        The `(dataset_type, variant)` rule key of `aa.Setup.auto` for this analysis's dataset and the
+        model (see `setup_util.setup_key_and_note_from`), plus a note when the nearest rule was used.
+        """
+        return setup_util.setup_key_and_note_from(dataset=self.dataset, model=model)
+
+    def _apply_resolved_setup(self, setup: aa.Setup):
+        """
+        Apply the resolved setup to the dataset (`dataset.apply_setup`), which attaches the operator it
+        names, then check the operator against the setup and the resolved backend with the inversion
+        factory's check, so a mismatch raises an `InversionException` here rather than rejecting every
+        sample. Called by `resolve_setup` (`AnalysisSetupMixin`) after `_use_jax` is set.
+        """
+        self.dataset = self.dataset.apply_setup(setup)
+
+        setup_util.check_setup_consistency(dataset=self.dataset, use_jax=self._use_jax)
+
+    @staticmethod
+    def _save_dataset_fits(paths: af.AbstractPaths, hdu_list: HDUList) -> None:
+        """Save the dataset for directory and database aggregators."""
+        dataset_path = paths.image_path / "dataset.fits"
+        if not dataset_path.exists():
+            hdu_list.writeto(dataset_path, overwrite=True)
+
+        if isinstance(paths, af.DatabasePaths) and not any(
+            fits.name == "dataset" for fits in paths.fit.fits
+        ):
+            # PyAutoFit reloads database HDU data as big-endian float64.
+            for hdu in hdu_list:
+                if hdu.data is not None:
+                    hdu.data = hdu.data.astype(">f8", copy=False)
+            paths.save_fits(name="dataset", fits=hdu_list)
 
     def save_attributes(self, paths: af.DirectoryPaths):
         """
@@ -126,9 +200,11 @@ class AnalysisDataset(Analysis):
         - The settings associated with the inversion.
         - The settings associated with the pixelization.
         - The Cosmology.
+        - The resolved compute setup (`setup.json`), when a `setup` was given.
 
         The dataset itself is output as `dataset.fits` to the `image` folder by the `save_attributes` method of
         each dataset-specific subclass (e.g. `AnalysisImaging`), with the mask in its `PrimaryHDU`.
+        Database paths also register the dataset FITS with the search's database fit.
 
         The following .fits files are also output via the plotter interface:
 
@@ -153,6 +229,8 @@ class AnalysisDataset(Analysis):
             name="cosmology",
             object_dict=to_dict(self.cosmology),
         )
+
+        self.save_setup(paths=paths)
 
     def save_results(self, paths: af.DirectoryPaths, result: ResultDataset):
         """

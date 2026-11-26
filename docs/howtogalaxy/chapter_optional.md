@@ -1,8 +1,10 @@
-# Chapter: Optional
+---
+orphan: true
+---
 
-This chapter contains optional tutorials expanding on different aspects of how **PyAutoGalaxy** work.
+# Optional Tutorials
 
-The chapter contains the following tutorials:
-
-[Tutorial: Searches](https://colab.research.google.com/github/PyAutoLabs/HowToGalaxy/blob/2026.11.1.1/notebooks/chapter_optional/tutorial_searches.ipynb)
-\- Alternative non-linear searches to sample parameter space.
+```{raw} html
+<meta http-equiv="refresh" content="0; url=howtogalaxy.html#chapter_optional">
+<p>This chapter is now on the <a href="howtogalaxy.html#chapter_optional">HowToGalaxy tutorials page</a>.</p>
+```

@@ -2,176 +2,79 @@
 
 # Features
 
-This page provides an overview of the advanced features of **PyAutoGalaxy**.
+<span id="choose-a-feature-by-dataset"></span><span id="imaging"></span><span id="interferometer"></span><span id="multiple-datasets"></span><span id="blended-galaxies"></span>
 
-Firstly, brief one sentence descriptions of each feature are given, with more detailed descriptions below including
-links to the relevant workspace examples.
+Explore the modelling tools you can add to your analysis. Each introduction explains the scientific use cases and links to worked examples.
 
-**Interferometry**: Modeling of interferometer data (e.g. ALMA, LOFAR) directly in the uv-plane.
+For your first dataset and starting notebook, use the [New User Guide](https://autogalaxy.readthedocs.io/en/latest/overview/overview_2_new_user_guide.html).
 
-**Multi-Wavelength**: Simultaneous analysis of imaging and / or interferometer datasets observed at different wavelengths.
+*Conceptual illustrations, not measured data or guaranteed reconstructions.*
 
-**Ellipse Fitting**: Fitting ellipses to determine a galaxy's ellipticity, position angle and centre.
+## Measure galaxy structure
 
-**Multi Gaussian Expansion (MGE)**: Decomposing a galaxy into hundreds of Gaussians, capturing more complex structures than simple light profiles.
+<div class="feature-grid">
 
-**Shapelets**: Decomposing a galaxy into a set of shapelet orthogonal basis functions, capturing more complex structures than simple light profiles.
+<div id="multi-gaussian-expansion-mge" class="feature-entry"><a class="feature-thumb" href="#multi-gaussian-expansion-mge"><img src="https://raw.githubusercontent.com/PyAutoLabs/PyAutoGalaxy/main/docs/overview/images/overview_3/mge_illustration.png" alt="Multi Gaussian Expansion (MGE) illustration" loading="lazy"></a><h3>Multi Gaussian Expansion (MGE)</h3><p>Describe central and extended galaxy light with a sum of Gaussians. An MGE captures changes in shape with radius while solving component brightnesses together, providing a flexible alternative to a small set of light profiles.</p>
+<p><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/imaging/features/multi_gaussian_expansion/start_here.ipynb">Explore multi gaussian expansion (mge)</a>.</p>
+</div>
 
-**Sky Background**: Including the background sky in the model to ensure robust fits to the outskirts of galaxies.
+<div id="pixelizations" class="feature-entry"><a class="feature-thumb" href="#pixelizations"><img src="https://raw.githubusercontent.com/PyAutoLabs/PyAutoGalaxy/main/docs/overview/images/overview_3/pixelization_illustration.png" alt="Pixelizations illustration" loading="lazy"></a><h3>Pixelizations</h3><p>Reconstruct clumpy or asymmetric galaxy light on a mesh when a few analytic profiles are too restrictive. The data, mesh and regularization determine which structures can be recovered.</p>
+<p><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/imaging/features/pixelization/start_here.ipynb">Start with pixelization</a>.</p>
+</div>
 
-**Operated Light Profiles**: Assuming a light profile has already been convolved with the PSF, for when the PSF is a significant effect.
+<div id="shapelets" class="feature-entry"><a class="feature-thumb" href="#shapelets"><img src="https://raw.githubusercontent.com/PyAutoLabs/PyAutoGalaxy/main/docs/overview/images/overview_3/shapelets_illustration.png" alt="Shapelets illustration" loading="lazy"></a><h3>Shapelets</h3><p>Study asymmetric morphology and structured residuals using a sum of spatial basis functions. Shapelet order, scale and geometry control the flexibility; assess the combined brightness distribution rather than treating individual basis modes as physical components.</p>
+<p><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/imaging/features/shapelets/start_here.ipynb">Explore shapelets</a>.</p>
+</div>
 
-**Pixelizations**: Reconstructing a galaxy's on a mesh of pixels, to capture extremely irregular structures like spiral arms.
+<div id="ellipse-fitting" class="feature-entry"><a class="feature-thumb" href="#ellipse-fitting"><img src="https://raw.githubusercontent.com/PyAutoLabs/PyAutoGalaxy/main/docs/overview/images/overview_3/ellipse.png" alt="Ellipse Fitting illustration" loading="lazy"></a><h3>Ellipse Fitting</h3><p>Measure how a galaxy’s ellipticity, position angle and centre change with radius without imposing a radial light-profile law. Add multipoles to study lopsided or non-elliptical isophotes. This dedicated PyAutoGalaxy capability fits observed light; the examples do not convolve a light model with the PSF.</p>
+<p><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/ellipse/fit.ipynb">Explore ellipse fitting</a>.</p>
+<p>Continue to <a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/ellipse/modeling.ipynb">modeling</a> and <a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/ellipse/multipoles.ipynb">multipoles</a>.</p>
+</div>
 
-## Interferometry
+</div>
 
-Modeling interferometer data from submillimeter (e.g. ALMA) and radio (e.g. LOFAR) observatories:
+## Separate light components
 
-```{image} https://raw.githubusercontent.com/PyAutoLabs/PyAutoGalaxy/main/paper/almacombined.png
-:alt: Alternative text
-:width: 600
-```
+<div class="feature-grid">
 
-Visibilities data is fitted directly in the uv-plane, circumventing issues that arise when fitting a dirty image
-such as correlated noise. This uses the non-uniform fast fourier transform algorithm
-\[nufftax\](<https://github.com/GragasLab/nufftax>) to efficiently map the galaxy model images to the uv-plane.
+<div id="linear-light-profiles" class="feature-entry"><a class="feature-thumb" href="#linear-light-profiles"><img src="https://raw.githubusercontent.com/PyAutoLabs/PyAutoGalaxy/main/docs/overview/images/overview_3/linear_light_profiles.png" alt="Linear Light Profiles illustration" loading="lazy"></a><h3>Linear Light Profiles</h3><p>Fit galaxy geometry with fewer sampled parameters by solving component brightnesses together at each likelihood evaluation. This is especially useful for bulge–disc decomposition and models with many overlapping light components.</p>
+<p><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/imaging/features/linear_light_profiles/start_here.ipynb">Explore linear light profiles</a>.</p>
+</div>
 
-Checkout the `autogalaxy_workspace/*/interferometer` package to get started.
+<div id="extra-galaxies" class="feature-entry"><a class="feature-thumb" href="#extra-galaxies"><img src="https://raw.githubusercontent.com/PyAutoLabs/PyAutoGalaxy/main/docs/overview/images/overview_2/galaxy_systems.png" alt="Extra Galaxies illustration" loading="lazy"></a><h3>Extra Galaxies</h3><p>Measure a target galaxy in a crowded field by fitting neighbouring light alongside it. Separating overlapping emission helps protect the inferred size, shape and flux of the target.</p>
+<p><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/imaging/features/extra_galaxies/start_here.ipynb">Explore extra galaxies</a>.</p>
+</div>
 
-## Multi-Wavelength
+<div id="point-source" class="feature-entry"><a class="feature-thumb" href="#point-source"><img src="https://raw.githubusercontent.com/PyAutoLabs/PyAutoGalaxy/main/docs/overview/images/overview_3/point_source.png" alt="Point Source illustration" loading="lazy"></a><h3>Point Source</h3><p>Simulate an unresolved nucleus inside an extended host galaxy. This example shows how compact and extended light combine after the instrumental response; it is a simulator, not a point-source fitting workflow.</p>
+<p><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/imaging/features/point_source/start_here.ipynb">Explore point source</a>.</p>
+</div>
 
-Modeling imaging datasets observed at different wavelengths (e.g. HST F814W and F150W) simultaneously or simultaneously
-analysing imaging and interferometer data:
+<div id="operated-light-profiles" class="feature-entry"><a class="feature-thumb" href="#operated-light-profiles"><img src="https://raw.githubusercontent.com/PyAutoLabs/PyAutoGalaxy/main/docs/overview/images/overview_3/operated_light_profile.png" alt="Operated Light Profiles illustration" loading="lazy"></a><h3>Operated Light Profiles</h3><p>Separate compact nuclear emission from an extended host with a component that already includes the imaging PSF response. For interferometer data, the compact sky model is still transformed into visibilities.</p>
+<p><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/imaging/features/operated_light_profile/start_here.ipynb">Explore operated light profiles</a>.</p>
+</div>
 
-```{image} https://raw.githubusercontent.com/PyAutoLabs/PyAutoGalaxy/main/docs/overview/images/overview_3/g_image.png
-:alt: Alternative text
-:width: 400
-```
+<div id="sky-background" class="feature-entry"><a class="feature-thumb" href="#sky-background"><img src="https://raw.githubusercontent.com/PyAutoLabs/PyAutoGalaxy/main/docs/overview/images/overview_3/sky_background.png" alt="Sky Background illustration" loading="lazy"></a><h3>Sky Background</h3><p>Measure faint galaxy outskirts while fitting an uncertain sky level alongside the galaxy light. The example fits a constant background; estimating its mean does not remove photon noise.</p>
+<p><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/imaging/features/sky_background/start_here.ipynb">Explore sky background</a>.</p>
+</div>
 
-```{image} https://raw.githubusercontent.com/PyAutoLabs/PyAutoGalaxy/main/docs/overview/images/overview_3/r_image.png
-:alt: Alternative text
-:width: 400
-```
+</div>
 
-The appearance of the galaxy changes as a function of wavelength, therefore multi-wavelength analysis means we can learn
-more about the different components in a galaxy (e.g a redder bulge and bluer disk) or when imaging and interferometer
-data are combined, we can compare the emission from stars and dust.
+## Combine observations and samples
 
-Checkout the `autogalaxy_workspace/*/multi_dataset` package to get started, however combining datasets is a more advanced
-feature and it is recommended you first get to grips with the core API.
+<div class="feature-grid">
 
-## Ellipse Fitting
+<div id="interferometry" class="feature-entry"><a class="feature-thumb" href="#interferometry"><img src="https://raw.githubusercontent.com/PyAutoLabs/PyAutoGalaxy/main/docs/overview/images/overview_2/galaxy_interferometry.png" alt="Interferometry illustration" loading="lazy"></a><h3>Interferometry</h3><p>Extend visibility modelling with MGE, shapelets or pixelized galaxy light to investigate complex emission.</p>
+<p><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/tree/main/notebooks/interferometer/features">Interferometer features</a>.</p>
+</div>
 
-Ellipse fitting is a technique which fits many ellipses to a galaxy's emission to determine its ellipticity, position
-angle and centre, without assuming a parametric form for its light (e.g. a Sersic profile):
+<div id="multi-wavelength" class="feature-entry"><a class="feature-thumb" href="#multi-wavelength"><img src="https://raw.githubusercontent.com/PyAutoLabs/PyAutoGalaxy/main/docs/overview/images/overview_2/galaxy_multi_wavelength.png" alt="Multi-Wavelength illustration" loading="lazy"></a><h3>Multi-Wavelength</h3><p>Compare galaxy structure across bands and distinguish components such as a red bulge and blue disc, or stellar and dust emission. Fit datasets together with shared or wavelength-dependent parameters while preserving their individual responses and noise.</p>
+<p><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/multi_dataset/start_here.ipynb">Explore multi-wavelength</a>.</p>
+</div>
 
-```{image} https://raw.githubusercontent.com/PyAutoLabs/PyAutoGalaxy/main/docs/overview/images/overview_3/ellipse.png
-:alt: Alternative text
-:width: 600
-```
+<div id="graphical-models" class="feature-entry"><a class="feature-thumb" href="#graphical-models"><img src="https://raw.githubusercontent.com/PyAutoLabs/PyAutoGalaxy/main/docs/overview/images/overview_3/graphical_models.png" alt="Graphical models illustration" loading="lazy"></a><h3>Graphical Models</h3><p>Infer population trends by fitting galaxy datasets with shared parameters. Hierarchical models describe distributions of properties such as size or Sersic index, helping study how galaxy structure varies with mass or redshift.</p>
+<p>See the <a href="https://github.com/PyAutoLabs/autofit_workspace/tree/main/notebooks/features">PyAutoFit graphical-model examples</a> for the shared-parameter API.</p>
+</div>
 
-This provides complementary information to parametric light profile fitting, for example giving insights on whether
-the ellipticity and position angle are constant with radius or if the galaxy's emission is lopsided.
+</div>
 
-There are also multipole moment extensions to ellipse fitting, which determine higher order deviations from elliptical
-symmetry providing even more information on the galaxy's structure.
-
-The following paper describes the technique in detail: <https://arxiv.org/html/2407.12983v1>
-
-Checkout `autogalaxy_workspace/notebooks/features/ellipse_fitting.ipynb` to learn how to use ellipse fitting.
-
-## Multi Gaussian Expansion (MGE)
-
-An MGE decomposes the light of a galaxy into tens or hundreds of two dimensional Gaussians:
-
-```{image} https://raw.githubusercontent.com/PyAutoLabs/PyAutoGalaxy/main/docs/overview/images/overview_3/mge.png
-:alt: Alternative text
-:width: 600
-```
-
-In the image above, 30 Gaussians are shown, where their sizes go from below the pixel scale (in order to resolve
-point emission) to beyond the size of the galaxy (to capture its extended emission).
-
-The model this composes is drawn below. It is built from two bases of 30 Gaussians each, whose `intensity`
-parameters are solved for by the inversion rather than sampled.
-
-```{image} https://raw.githubusercontent.com/PyAutoLabs/PyAutoGalaxy/main/docs/overview/images/overview_3/mge_model.png
-:alt: The MGE galaxy model, whose sixty Gaussians are drawn as two plates of thirty components.
-:width: 600
-```
-
-Scientific Applications include capturing departures from elliptical symmetry in the light of galaxies, providing a
-flexible model to deblend the emission of point sources (e.g. quasars) from the emission of their host galaxy and
-deprojecting the light of a galaxy from 2D to 3D.
-
-Checkout `autogalaxy_workspace/notebooks/features/multi_gaussian_expansion.ipynb` to learn how to use an MGE.
-
-## Shapelets
-
-Shapelets are a set of orthogonal basis functions that can be combined the represent galaxy structures:
-
-```{image} https://raw.githubusercontent.com/PyAutoLabs/PyAutoLens/main/docs/overview/images/overview_3/shapelets.png
-:alt: Alternative text
-:width: 600
-```
-
-Scientific Applications include capturing symmetric structures in a galaxy which are more complex than a Sersic profile,
-irregular and asymmetric structures in a galaxy like spiral arms and providing a flexible model to deblend the emission
-of point sources (e.g. quasars) from the emission of their host galaxy.
-
-Checkout `autogalaxy_workspace/notebooks/features/shapelets.ipynb` to learn how to use shapelets.
-
-## Sky Background
-
-When an image of a galaxy is observed, the background sky contributes light to the image and adds noise:
-
-For detailed studies of the outskirts of galaxies (e.g. stellar halos, faint extended disks), the sky background must be
-accounted for in the model to ensure robust and accurate fits.
-
-Checkout `autogalaxy_workspace/notebooks/features/sky_background.ipynb` to learn how to use include the sky
-background in your model.
-
-## Operated Light Profiles
-
-An operated light profile is one where it is assumed to already be convolved with the PSF of the data, with the
-`Moffat` and `Gaussian` profiles common choices:
-
-They are used for certain scientific applications where the PSF convolution is known to be a significant effect and
-the knowledge of the PSF allows for detailed modeling abd deblending of the galaxy's light.
-
-Checkout `autogalaxy_workspace/notebooks/features/operated_light_profiles.ipynb` to learn how to use operated profiles.
-
-## Pixelizations
-
-A pixelization reconstructs a galaxy's light on a mesh of pixels, for example a rectangular mesh, Delaunay
-triangulation or Voronoi grid.
-
-These models are highly flexible and can capture complex structures in a galaxy's light that parametric models
-like a Sersic profile cannot, for example spiral arms or asymmetric merging features.
-
-The image below shows a non parametric of a galaxy observed in the Hubble Ultra Deep Field. Its bulge and disk are
-fitted accurately using light profiles, whereas its asymmetric and irregular spiral arm features are accurately
-captured using a rectangular mesh:
-
-```{image} https://raw.githubusercontent.com/PyAutoLabs/PyAutoGalaxy/main/paper/hstcombined.png
-:alt: Alternative text
-:width: 600
-```
-
-Checkout `autogalaxy_workspace/notebooks/features/pixelizations.ipynb` to learn how to use a pixelization, however
-this is a more advanced feature and it is recommended you first get to grips with the core API.
-
-## Graphical Models
-
-The examples above fit each galaxy dataset one-by-one. However, many galaxy properties are shared across a
-sample (e.g. the population's distribution of Sersic indices or sizes), and fitting galaxies independently does
-not exploit this shared structure.
-
-Graphical models fit multiple datasets simultaneously, explicitly defining which parameters are unique to each
-galaxy and which are shared across the sample. Hierarchical extensions assume parameters are drawn from a parent
-distribution, whose properties are inferred from the full sample, extracting significantly more information
-than one-by-one fitting. This is a powerful tool for galaxy evolution studies of large samples, for example
-measuring how the galaxy population's structural properties vary with mass or redshift.
-
-Checkout `autofit_workspace/*/features/graphical_models.py` to learn how to compose and fit a graphical model;
-the API applies directly to the galaxy fits shown throughout this workspace.
+<section class="directory" id="directory"><h2>All workspace links</h2><p class="minor">Choose your dataset to browse every feature introduction.</p><details><summary>Imaging · 8 introductions</summary><ul><li><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/imaging/features/extra_galaxies/start_here.ipynb">Extra Galaxies</a></li><li><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/imaging/features/linear_light_profiles/start_here.ipynb">Linear Light Profiles</a></li><li><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/imaging/features/multi_gaussian_expansion/start_here.ipynb">Multi Gaussian Expansion</a></li><li><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/imaging/features/operated_light_profile/start_here.ipynb">Operated Light Profile</a></li><li><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/imaging/features/pixelization/start_here.ipynb">Pixelization</a></li><li><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/imaging/features/point_source/start_here.ipynb">Point Source</a></li><li><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/imaging/features/shapelets/start_here.ipynb">Shapelets</a></li><li><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/imaging/features/sky_background/start_here.ipynb">Sky Background</a></li></ul></details><details><summary>Interferometer · 6 introductions</summary><ul><li><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/interferometer/features/extra_galaxies/start_here.ipynb">Extra Galaxies</a></li><li><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/interferometer/features/linear_light_profiles/start_here.ipynb">Linear Light Profiles</a></li><li><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/interferometer/features/multi_gaussian_expansion/start_here.ipynb">Multi Gaussian Expansion</a></li><li><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/interferometer/features/operated_light_profile/start_here.ipynb">Operated Light Profile</a></li><li><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/interferometer/features/pixelization/start_here.ipynb">Pixelization</a></li><li><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/interferometer/features/shapelets/start_here.ipynb">Shapelets</a></li></ul></details><details><summary>Multi dataset · 6 introductions</summary><ul><li><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/multi_dataset/features/dataset_offsets/start_here.ipynb">Dataset Offsets</a></li><li><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/multi_dataset/features/imaging_and_interferometer/start_here.ipynb">Imaging And Interferometer</a></li><li><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/multi_dataset/features/one_by_one/start_here.ipynb">One By One</a></li><li><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/multi_dataset/features/pixelization/start_here.ipynb">Pixelization</a></li><li><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/multi_dataset/features/same_wavelength/start_here.ipynb">Same Wavelength</a></li><li><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/multi_dataset/features/wavelength_dependence/start_here.ipynb">Wavelength Dependence</a></li></ul></details><details><summary>Multi galaxy · 1 introductions</summary><ul><li><a href="https://github.com/PyAutoLabs/autogalaxy_workspace/blob/main/notebooks/multi_galaxy/features/extra_galaxies/start_here.ipynb">Extra Galaxies</a></li></ul></details></section>

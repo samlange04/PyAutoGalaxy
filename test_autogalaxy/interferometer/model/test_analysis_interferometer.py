@@ -1,3 +1,4 @@
+import pytest
 import autofit as af
 import autogalaxy as ag
 
@@ -962,3 +963,179 @@ def test__interferometer_from__outputs_written_before_primary_beam_persisted__re
         assert dataset_reloaded.primary_beam is None
         assert dataset_reloaded.primary_beam_slim is None
         assert dataset_reloaded.is_array_free == dataset.is_array_free
+
+
+@pytest.mark.parametrize("array_free", [False, True])
+def test__save_attributes__registers_dataset_fits_in_database(
+    interferometer_7, tmp_path, array_free
+):
+    import numpy as np
+
+    from autofit.aggregator.search_output import SearchOutput
+    from autofit.database import Fit, open_database
+    from autogalaxy.aggregator import agg_util
+    from autogalaxy.aggregator.interferometer.interferometer import _interferometer_from
+
+    if array_free:
+        dataset = _array_free_dataset_from(interferometer_7)
+    else:
+        dataset = interferometer_7
+    analysis = ag.AnalysisInterferometer(dataset=dataset, use_jax=False)
+    directory_paths = af.DirectoryPaths(
+        name="directory", path_prefix=str(tmp_path), is_identifier_in_paths=False
+    )
+    analysis.save_attributes(paths=directory_paths)
+    directory_fit = SearchOutput(directory_paths.output_path)
+    (directory_dataset,) = _interferometer_from(fit=directory_fit)
+
+    with open_database(str(tmp_path / "fits.sqlite")) as session:
+        database_paths = af.DatabasePaths(
+            session=session,
+            name="database",
+            path_prefix=str(tmp_path),
+            is_identifier_in_paths=False,
+        )
+        analysis.save_attributes(paths=database_paths)
+        fit_id = database_paths.fit.id
+        session.commit()
+        session.expunge_all()
+        database_fit = session.get(Fit, fit_id)
+
+        with database_fit.value("dataset") as database_hdus, directory_fit.value(
+            "dataset"
+        ) as directory_hdus:
+            assert [hdu.name for hdu in database_hdus] == [
+                hdu.name for hdu in directory_hdus
+            ]
+            for database_hdu, directory_hdu in zip(database_hdus, directory_hdus):
+                np.testing.assert_array_equal(database_hdu.data, directory_hdu.data)
+
+        mask, _ = agg_util.mask_header_from(fit=database_fit)
+        directory_mask, _ = agg_util.mask_header_from(fit=directory_fit)
+        np.testing.assert_array_equal(mask.array, directory_mask.array)
+        assert mask.pixel_scales == directory_mask.pixel_scales
+        assert mask.origin == directory_mask.origin
+
+        (database_dataset,) = _interferometer_from(fit=database_fit)
+
+    assert database_dataset.is_array_free == directory_dataset.is_array_free == array_free
+    if array_free:
+        np.testing.assert_array_equal(
+            database_dataset.sparse_terms.nufft_precision_operator,
+            directory_dataset.sparse_terms.nufft_precision_operator,
+        )
+        np.testing.assert_array_equal(
+            database_dataset.sparse_terms.dirty_image_native,
+            directory_dataset.sparse_terms.dirty_image_native,
+        )
+    else:
+        np.testing.assert_array_equal(
+            database_dataset.data.array, directory_dataset.data.array
+        )
+        np.testing.assert_array_equal(
+            database_dataset.noise_map.array, directory_dataset.noise_map.array
+        )
+        np.testing.assert_array_equal(
+            database_dataset.uv_wavelengths, directory_dataset.uv_wavelengths
+        )
+        assert type(database_dataset.transformer) is type(directory_dataset.transformer)
+
+
+# --- setup="auto" (likelihood lifecycle 5C) ---------------------------------------------
+
+import pytest
+
+from autonerves.environment import Environment
+
+
+def _environment(gpu=False, gpu_name=None, cores=64):
+    return Environment(
+        gpu=gpu,
+        gpu_name=gpu_name,
+        gpu_memory_gb=None,
+        cores=cores,
+        ram_gb=None,
+        numba=True,
+        nufftax=True,
+        site="local",
+    )
+
+
+@pytest.fixture(autouse=True)
+def unset_setup_env(monkeypatch):
+    monkeypatch.delenv("PYAUTO_SETUP", raising=False)
+    monkeypatch.delenv("PYAUTO_DISABLE_JAX", raising=False)
+
+
+def _rectangular_model():
+    pixelization = af.Model(
+        ag.Pixelization,
+        mesh=ag.mesh.RectangularUniform(shape=(3, 3)),
+        regularization=ag.reg.Constant,
+    )
+    return af.Collection(
+        galaxies=af.Collection(
+            source=af.Model(ag.Galaxy, redshift=1.0, pixelization=pixelization)
+        )
+    )
+
+
+def test__setup_auto__cpu_many_core_rectangular__numba_wtilde_sparse_operator(
+    interferometer_7, monkeypatch
+):
+    pytest.importorskip("finufft")
+
+    monkeypatch.setattr(
+        Environment, "detect", classmethod(lambda cls: _environment(cores=64))
+    )
+
+    analysis = ag.AnalysisInterferometer(
+        dataset=interferometer_7, setup="auto", use_jax=True
+    )
+    analysis.modify_before_fit(paths=af.DirectoryPaths(), model=_rectangular_model())
+
+    assert analysis.setup.setup_id == "numba_cpu_sparse_fp64_wtilde"
+    assert analysis._use_jax is False
+    assert analysis.dataset.sparse_operator is not None
+    assert analysis.dataset.setup == analysis.setup
+
+
+def test__setup_auto__gpu_mge__jax_dense_nufft(interferometer_7, monkeypatch):
+    pytest.importorskip("jax")
+
+    monkeypatch.setattr(
+        Environment,
+        "detect",
+        classmethod(
+            lambda cls: _environment(gpu=True, gpu_name="NVIDIA A100-SXM4-80GB")
+        ),
+    )
+
+    model = af.Collection(
+        galaxies=af.Collection(
+            galaxy=af.Model(ag.Galaxy, redshift=0.5, light=ag.lp.Sersic)
+        )
+    )
+
+    analysis = ag.AnalysisInterferometer(
+        dataset=interferometer_7, setup="auto", use_jax=False
+    )
+    analysis.modify_before_fit(paths=af.DirectoryPaths(), model=model)
+
+    assert analysis.setup.setup_id == "jax_gpu_dense_fp64_nufft"
+    assert analysis._use_jax is True
+    assert analysis.dataset.sparse_operator is None
+    assert isinstance(analysis.dataset.transformer, ag.TransformerNUFFT)
+
+
+def test__no_setup__dataset_unchanged(interferometer_7, monkeypatch):
+    monkeypatch.setattr(
+        Environment, "detect", classmethod(lambda cls: _environment(cores=64))
+    )
+
+    analysis = ag.AnalysisInterferometer(dataset=interferometer_7, use_jax=False)
+    analysis.modify_before_fit(paths=af.DirectoryPaths(), model=_rectangular_model())
+
+    assert analysis.dataset is interferometer_7
+    assert analysis._use_jax is False
+    assert analysis.setup is None
