@@ -45,14 +45,78 @@ class AnalysisSetupMixin:
     changes its dataset.
     """
 
-    def _init_setup(self, setup):
+    def _init_setup(self, setup, setup_defaulted: bool = False):
         """
         Store the normalised `setup` input (`None`, `"auto"` or an `aa.Setup`, see
         `setup_util.setup_input_from`); the resolved setup is set by `resolve_setup`.
+
+        `setup_defaulted` records that the input is the implicit default `"auto"` (neither `setup` nor
+        `use_jax` was passed, see `setup_util.setup_and_use_jax_from`).
         """
         self.setup_input = setup_util.setup_input_from(setup)
+        self.setup_defaulted = bool(setup_defaulted) and self.setup_input is not None
         self.setup = None
         self.setup_chosen_by = None
+
+    @property
+    def setup_is_default(self) -> bool:
+        """
+        Whether the setup of this analysis is the implicit default `setup="auto"` (neither `setup` nor
+        `use_jax` was passed), which a `FactorGraphModel` may replace by its shared backend
+        (`af.Analysis.setup_is_default`, `adopt_backend`). It stays `True` after `adopt_backend`, so a graph
+        that forwards `modify_before_fit` again treats the analysis the same way.
+        """
+        return bool(getattr(self, "setup_defaulted", False))
+
+    def adopt_backend(self, use_jax: bool):
+        """
+        Drop the default setup and run on the backend `use_jax` a `FactorGraphModel` chose for its factors
+        (`af.Analysis.adopt_backend`), because the factors' default setups disagree or the graph's own
+        `use_jax` (or a factor the user configured) sets the backend.
+
+        The analysis moves to the manual opt-out path, as if constructed with `use_jax=use_jax`: the setup
+        input and resolved setup are cleared (no `files/setup.json` is written), the backend is `use_jax`
+        (falling back to NumPy when JAX is disabled or not installed) and anything the resolved setup applied
+        to the dataset, such as an operator, is undone (`_undo_resolved_setup`). One log line names the
+        backend and what `setup="auto"` had chosen for this analysis alone. Analyses whose setup the user
+        passed are never changed.
+
+        Parameters
+        ----------
+        use_jax
+            The backend of the factor graph: `True` for JAX.
+        """
+        if not self.setup_is_default:
+            return
+
+        previous = getattr(self, "setup", None)
+
+        self.setup_input = None
+        self.setup = None
+        self.setup_chosen_by = None
+        self._setup_banner_lines = []
+
+        self._use_jax = setup_util.use_jax_from(use_jax)
+
+        self._undo_resolved_setup()
+
+        backend = "JAX" if self._use_jax else "numpy"
+        chose = (
+            f'; setup="auto" chose {setup_util.setup_text_from(previous)} for it alone'
+            if previous is not None
+            else ""
+        )
+        logger.info(
+            f"Compute setup: not set (the factor graph runs every factor left on the default setup on "
+            f"{backend}, so all its factors share one backend{chose}; pass the same setup= to every "
+            f"factor to choose one)"
+        )
+
+    def _undo_resolved_setup(self):
+        """
+        Undo what `_apply_resolved_setup` applied beyond the backend and threads, for `adopt_backend`.
+        The default does nothing.
+        """
 
     def setup_key_and_note_from(
         self, model: af.Collection
@@ -90,12 +154,13 @@ class AnalysisSetupMixin:
         """
         Resolve the `setup` input of the analysis against the model and apply it.
 
-        With no `setup` input nothing changes: one log line reports what `setup="auto"` would choose (any
-        error working that out is ignored).
+        With no `setup` input (`setup=None`, or an explicit `use_jax` with no `setup`) nothing changes: one
+        log line reports what `setup="auto"` would choose (any error working that out is ignored).
 
         With `setup="auto"` the setup is chosen by `aa.Setup.auto` from the rule key of the analysis and
-        model (`setup_key_and_note_from`); `PYAUTO_SETUP=<setup_id>` overrides it. An explicit `aa.Setup`
-        or setup_id is used as given. The resolved setup then:
+        model (`setup_key_and_note_from`); `PYAUTO_SETUP=<setup_id>` overrides it. When `"auto"` is the
+        implicit default and no setup can be chosen (e.g. no rule for the dataset), a warning is logged and
+        the constructor backend is kept. An explicit `aa.Setup` or setup_id is used as given. The resolved setup then:
 
         - sets the analysis backend (`_use_jax = setup.backend == "jax"`, falling back to numpy when JAX is
           disabled or not installed, as `af.Analysis` does);
@@ -134,8 +199,19 @@ class AnalysisSetupMixin:
         environment = setup_util.setup_environment()
 
         if setup_input == setup_util.SETUP_AUTO:
-            key, note = self.setup_key_and_note_from(model)
-            setup = aa.Setup.auto(*key, environment=environment)
+            try:
+                key, note = self.setup_key_and_note_from(model)
+                setup = aa.Setup.auto(*key, environment=environment)
+            except Exception as e:
+                if not getattr(self, "setup_defaulted", False):
+                    raise
+                # The default `"auto"` never stops a fit that ran before it was the default: when no
+                # setup can be chosen, the analysis keeps its constructor backend (as `setup=None`).
+                logger.warning(
+                    f"Setup: setup='auto' (the default) could not choose a setup ({e}); the fit "
+                    f"runs with the constructor backend (use_jax={bool(self._use_jax)})."
+                )
+                return
             chosen_by = setup_util.chosen_by_from(setup=setup, auto=True)
         else:
             setup = setup_input
