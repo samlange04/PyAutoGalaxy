@@ -6829,6 +6829,67 @@
   },
   "signature": "(centre: Tuple[float, float] = (0.0, 0.0), einstein_radius: float = 1.0, inner_slope: float = 1.5, outer_slope: float = 2.5, break_radius: float = 0.01)"
  },
+ "mp.PowerLawCircularMultipole": {
+  "class_path": "autogalaxy.profiles.mass.total.power_law_multipole.PowerLawCircularMultipole",
+  "identifier": "3f6d121a46dead2a45795deba5a3b826",
+  "mro": [
+   "autogalaxy.profiles.mass.total.power_law_multipole.PowerLawCircularMultipole",
+   "autogalaxy.profiles.mass.total.power_law_multipole.PowerLawMultipole",
+   "autogalaxy.profiles.mass.abstract.abstract.MassProfile",
+   "autogalaxy.profiles.geometry_profiles.EllProfile",
+   "autogalaxy.profiles.geometry_profiles.SphProfile",
+   "autogalaxy.profiles.geometry_profiles.GeometryProfile",
+   "builtins.object"
+  ],
+  "prior_count": 8,
+  "priors": {
+   "centre.centre_0": {
+    "mean": 0.0,
+    "sigma": 0.1,
+    "type": "Gaussian"
+   },
+   "centre.centre_1": {
+    "mean": 0.0,
+    "sigma": 0.1,
+    "type": "Gaussian"
+   },
+   "einstein_radius": {
+    "lower_limit": 0.0,
+    "type": "Uniform",
+    "upper_limit": 8.0
+   },
+   "ell_comps.ell_comps_0": {
+    "lower_limit": -1.0,
+    "mean": 0.0,
+    "sigma": 0.3,
+    "type": "TruncatedGaussian",
+    "upper_limit": 1.0
+   },
+   "ell_comps.ell_comps_1": {
+    "lower_limit": -1.0,
+    "mean": 0.0,
+    "sigma": 0.3,
+    "type": "TruncatedGaussian",
+    "upper_limit": 1.0
+   },
+   "shape_multipole_comps.shape_multipole_comps_0": {
+    "lower_limit": -0.1,
+    "type": "Uniform",
+    "upper_limit": 0.1
+   },
+   "shape_multipole_comps.shape_multipole_comps_1": {
+    "lower_limit": -0.1,
+    "type": "Uniform",
+    "upper_limit": 0.1
+   },
+   "slope": {
+    "lower_limit": 1.5,
+    "type": "Uniform",
+    "upper_limit": 3.0
+   }
+  },
+  "signature": "(m: int = 4, centre: Tuple[float, float] = (0.0, 0.0), ell_comps: Tuple[float, float] = (0.0, 0.0), einstein_radius: float = 1.0, slope: float = 2.0, shape_multipole_comps: Tuple[float, float] = (0.0, 0.0))"
+ },
  "mp.PowerLawCore": {
   "class_path": "autogalaxy.profiles.mass.total.power_law_core.PowerLawCore",
   "identifier": "61b9c77ae53b815956d1366f72b5b279",
@@ -6925,6 +6986,68 @@
    }
   },
   "signature": "(centre: Tuple[float, float] = (0.0, 0.0), einstein_radius: float = 1.0, slope: float = 2.0, core_radius: float = 0.01)"
+ },
+ "mp.PowerLawEllipticalMultipole": {
+  "class_path": "autogalaxy.profiles.mass.total.power_law_elliptical_multipole.PowerLawEllipticalMultipole",
+  "identifier": "d4e6b7d72cb54fff1607f3f5d3822ce5",
+  "mro": [
+   "autogalaxy.profiles.mass.total.power_law_elliptical_multipole.PowerLawEllipticalMultipole",
+   "autogalaxy.profiles.mass.total.power_law.PowerLaw",
+   "autogalaxy.profiles.mass.total.power_law_core.PowerLawCore",
+   "autogalaxy.profiles.mass.abstract.abstract.MassProfile",
+   "autogalaxy.profiles.geometry_profiles.EllProfile",
+   "autogalaxy.profiles.geometry_profiles.SphProfile",
+   "autogalaxy.profiles.geometry_profiles.GeometryProfile",
+   "builtins.object"
+  ],
+  "prior_count": 8,
+  "priors": {
+   "centre.centre_0": {
+    "mean": 0.0,
+    "sigma": 0.1,
+    "type": "Gaussian"
+   },
+   "centre.centre_1": {
+    "mean": 0.0,
+    "sigma": 0.1,
+    "type": "Gaussian"
+   },
+   "einstein_radius": {
+    "lower_limit": 0.0,
+    "type": "Uniform",
+    "upper_limit": 8.0
+   },
+   "ell_comps.ell_comps_0": {
+    "lower_limit": -1.0,
+    "mean": 0.0,
+    "sigma": 0.3,
+    "type": "TruncatedGaussian",
+    "upper_limit": 1.0
+   },
+   "ell_comps.ell_comps_1": {
+    "lower_limit": -1.0,
+    "mean": 0.0,
+    "sigma": 0.3,
+    "type": "TruncatedGaussian",
+    "upper_limit": 1.0
+   },
+   "shape_multipole_comps.shape_multipole_comps_0": {
+    "lower_limit": -0.1,
+    "type": "Uniform",
+    "upper_limit": 0.1
+   },
+   "shape_multipole_comps.shape_multipole_comps_1": {
+    "lower_limit": -0.1,
+    "type": "Uniform",
+    "upper_limit": 0.1
+   },
+   "slope": {
+    "lower_limit": 1.5,
+    "type": "Uniform",
+    "upper_limit": 3.0
+   }
+  },
+  "signature": "(m: int = 4, centre: Tuple[float, float] = (0.0, 0.0), ell_comps: Tuple[float, float] = (0.0, 0.0), einstein_radius: float = 1.0, slope: float = 2.0, shape_multipole_comps: Tuple[float, float] = (0.0, 0.0))"
  },
  "mp.PowerLawIntermediate": {
   "class_path": "autogalaxy.profiles.mass.total.power_law.PowerLawIntermediate",
