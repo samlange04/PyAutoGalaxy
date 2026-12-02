@@ -86,6 +86,35 @@ slope. It differs from the generic solution by the constant deflection
 `2 theta_E^d / ((3 - gamma)^2 - 1) (A_1, B_1)`, which is degenerate with the source position, so
 the lensing observables are unchanged away from `gamma = 2` and finite at it.
 
+__The m = 1 Projection Gauge__
+
+An `m = 1` contour deformation is, to first order, a *translation* of every contour, so the
+raw `m = 1` is nearly degenerate with the profile centre: a fit can trade `k_1` against a
+centre shift of order `k_1 * theta_E`, and the two posteriors smear into one ridge. Simply
+subtracting a translation-shaped field cannot fix this -- at `q = 1` that subtraction is
+absorbed exactly by the free centre, leaving the model family unchanged (a reparameterisation,
+not a fix). For `m = 1` this profile therefore subtracts the *projection* of its deflection
+field onto the two centre-translation fields of the base power law,
+
+    T_j(x) = -d alpha_PL / d x_j  (the Hessian columns of the base `PowerLaw`),
+    alpha_orth = alpha_raw - sum_j gamma_j T_j,
+    gamma = argmin <|alpha_raw - gamma . T|^2>,
+
+with the inner product taken uniformly along the Einstein-radius contour
+`r = theta_E rho(theta')` (512 angles): the `m = 1` then carries zero centre-shift content as
+seen by the lensing data, so a genuine offset is absorbed entirely by the centre parameter and
+`k_1` measures only the lopsidedness orthogonal to it. The subtraction is a true lensing
+field -- `T_j = grad(d psi_PL / d centre_j)` with `d psi_PL / d centre_j = -alpha_PL,j` -- so
+the same `gamma` subtracts `d psi_PL / d centre_j` from the potential and
+`d kappa_PL / d centre_j` from the convergence, and `kappa = (1/2) div(alpha)` and
+`alpha = grad(psi)` hold identically. `gamma` is linear in `shape_multipole_comps` (a 2 x 2
+solve per evaluation), so the gauged profile still has exactly two free parameters. On a
+circle (`q = 1`) the raw `m = 1` is fully absorbable on the contour, so the gauged field is
+zero at the Einstein radius and nonzero off it ("no signal at the Einstein radius"). The
+projection grid and weight are the one convention: uniform on the Einstein contour, chosen
+because that is where the lensing data concentrates; a noise-weighted version would be
+data-dependent and is deliberately not a library default.
+
 __Relation To Paugnat & Gilman, And Where The Linearisation Ends__
 
 Paugnat & Gilman (2025) define their elliptical multipole on the *elliptical* angle of the
@@ -248,6 +277,18 @@ def polar_to_cartesian_yx(
     )
 
 
+class _FrameGrid:
+    """
+    A raw coordinate array carrying the one attribute the quadrature bodies use (`.array`),
+    letting the projection gauge evaluate the frame power law without the decorator stack
+    (whose `transform` wrapper needs a mutable structure object, which a traced JAX array
+    cannot be).
+    """
+
+    def __init__(self, values):
+        self.array = values
+
+
 class PowerLawEllipticalMultipole(PowerLaw):
     r"""Elliptical multipole perturbation of an elliptical power-law mass distribution.
 
@@ -399,16 +440,21 @@ class PowerLawEllipticalMultipole(PowerLaw):
         x_safe = xp.where(y**2 + x**2 == 0.0, 1.0, x)
         return r, xp.arctan2(y, x_safe)
 
-    @aa.decorators.to_vector_yx
-    @aa.decorators.transform(rotate_back=True)
-    def deflections_yx_2d_from(self, grid: aa.type.Grid2DLike, xp=np, **kwargs):
+    def _raw_deflections_in_frame(self, y, x, xp=np):
         """
-        The deflection angles of the perturbation on a grid of (y,x) arc-second coordinates,
-        from the harmonic expansion of the module docstring, computed in the frame rotated to
-        the major axis and rotated back by the decorator.
+        The raw perturbation deflections at profile-frame coordinates `(y, x)`, from the
+        harmonic expansion of the module docstring, as `(a_y, a_x)` components. This is the
+        perturbation without the `m = 1` projection gauge; the gauge is applied by
+        `deflections_yx_2d_from` on top of it.
         """
         amplitude, coeff_a, coeff_b = self._amplitude_and_coefficients(xp)
-        r, theta = self._polar_grid(grid, xp)
+        r = xp.sqrt(y**2 + x**2 + 1.0e-16)
+        # arctan2's gradient is 0/0 at the origin. Selecting a unit x there leaves the value
+        # unchanged (arctan2(0, 0) = 0 = arctan2(0, 1) by the numpy convention) and makes the
+        # gradient finite: off the origin x_safe is x, at it the constant branch carries zero
+        # gradient and d arctan2(y, 1) / dy = 1 (PyAutoGalaxy#769 centre audit).
+        x_safe = xp.where(y**2 + x**2 == 0.0, 1.0, x)
+        theta = xp.arctan2(y, x_safe)
         cos_theta, sin_theta = xp.cos(theta), xp.sin(theta)
 
         sum_1, sum_2 = harmonic_sums_from(
@@ -424,10 +470,119 @@ class PowerLawEllipticalMultipole(PowerLaw):
             coeff_b[1] * cos_theta - coeff_a[1] * sin_theta
         )
 
-        return amplitude * xp.stack(
-            polar_to_cartesian_yx(a_r=a_r, a_angle=a_angle, polar_angle=theta, xp=xp),
-            axis=-1,
+        a_y, a_x = polar_to_cartesian_yx(
+            a_r=a_r, a_angle=a_angle, polar_angle=theta, xp=xp
         )
+        return amplitude * a_y, amplitude * a_x
+
+    def _base_power_law_in_frame(self, xp=np):
+        """
+        A plain `PowerLaw` with this profile's parameters but centre `(0, 0)` and angle 0 --
+        the frame the decorators put the grid in, so its decorated methods see the grid in its
+        own natural frame (an identity transform). The projection gauge's translation fields
+        are this profile's centre-Jacobian columns.
+        """
+        return PowerLaw(
+            centre=(0.0, 0.0),
+            ell_comps=convert.ell_comps_from(
+                axis_ratio=self.axis_ratio(xp), angle=0.0, xp=xp
+            ),
+            einstein_radius=self.einstein_radius,
+            slope=self.slope,
+        )
+
+    def _base_deflections_in_frame(self, base, y, x, xp):
+        """
+        The frame power law's deflections at raw coordinate arrays `(y, x)`: the body of
+        `PowerLawCore.deflections_yx_2d_from` without the decorator stack. Exact because the
+        frame profile has centre `(0, 0)` and angle 0, so its transform and rotate-back are
+        identities; skipping them is what lets the JAX path run on traced coordinate arrays.
+        """
+        integral_x, integral_y = base._quadrature_integrals_from(
+            grid=_FrameGrid(xp.stack((y, x), axis=-1)), xp=xp
+        )
+        factor = base.axis_ratio(xp) * base.einstein_radius_rescaled(xp)
+        return factor * y * integral_y, factor * x * integral_x
+
+    def _translation_fields(self, base, y, x, xp, step=1.0e-4):
+        """
+        The four Hessian components `(psi_yy, psi_xy, psi_yx, psi_xx)` of the frame power law at
+        raw coordinate arrays `(y, x)` -- the centre-translation fields of the projection gauge
+        (`T_j = -Hessian column j`; the sign is absorbed in the subtraction convention).
+        Central finite differences of `_base_deflections_in_frame`, identical and
+        trace-compatible on the NumPy and JAX paths; the fields are smooth, so the `O(step^2)`
+        error is far below the solver tolerances.
+        """
+        ay_plus, ax_plus = self._base_deflections_in_frame(base, y + step, x, xp)
+        ay_minus, ax_minus = self._base_deflections_in_frame(base, y - step, x, xp)
+        by_plus, bx_plus = self._base_deflections_in_frame(base, y, x + step, xp)
+        by_minus, bx_minus = self._base_deflections_in_frame(base, y, x - step, xp)
+
+        two_step = 2.0 * step
+        return (
+            (ay_plus - ay_minus) / two_step,
+            (by_plus - by_minus) / two_step,
+            (ax_plus - ax_minus) / two_step,
+            (bx_plus - bx_minus) / two_step,
+        )
+
+    def _translation_projection(self, xp=np):
+        """
+        The projection-gauge coefficients `(gamma_y, gamma_x)` of the module docstring: the
+        components of the two centre-translation fields of the base power law in the raw `m = 1`
+        deflections, solved with uniform weighting on the Einstein-radius contour, and the frame
+        `PowerLaw` the translation fields are taken from.
+        """
+        base = self._base_power_law_in_frame(xp)
+        axis_ratio = self.axis_ratio(xp)
+        angles = xp.asarray(_ANGLES)
+        rho = axis_ratio / xp.sqrt(
+            axis_ratio**2 * xp.cos(angles) ** 2 + xp.sin(angles) ** 2
+        )
+        einstein_radius = self.einstein_radius_major_from(xp)
+        radius = einstein_radius * rho
+        y_c = radius * xp.sin(angles)
+        x_c = radius * xp.cos(angles)
+
+        a_y, a_x = self._raw_deflections_in_frame(y_c, x_c, xp)
+
+        hyy, hxy, hyx, hxx = self._translation_fields(base, y_c, x_c, xp)
+
+        # Translation fields T_j = -Hessian column j; the projection uses the Hessian columns
+        # directly and subtracts gamma_j * H_j, which is the same pair (module docstring).
+        matrix_yy = xp.sum(hyy**2 + hxy**2)
+        matrix_yx = xp.sum(hyy * hyx + hxy * hxx)
+        matrix_xx = xp.sum(hyx**2 + hxx**2)
+        vector_y = xp.sum(hyy * a_y + hxy * a_x)
+        vector_x = xp.sum(hyx * a_y + hxx * a_x)
+
+        determinant = matrix_yy * matrix_xx - matrix_yx**2
+        gamma_y = (vector_y * matrix_xx - vector_x * matrix_yx) / determinant
+        gamma_x = (matrix_yy * vector_x - matrix_yx * vector_y) / determinant
+        return gamma_y, gamma_x, base
+
+    @aa.decorators.to_vector_yx
+    @aa.decorators.transform(rotate_back=True)
+    def deflections_yx_2d_from(self, grid: aa.type.Grid2DLike, xp=np, **kwargs):
+        """
+        The deflection angles of the perturbation on a grid of (y,x) arc-second coordinates,
+        from the harmonic expansion of the module docstring, computed in the frame rotated to
+        the major axis and rotated back by the decorator. For `m = 1` the projection gauge is
+        applied: the component of the base power law's centre-translation fields in the raw
+        perturbation, solved on the Einstein-radius contour, is subtracted (the module
+        docstring's "m = 1 Projection Gauge").
+        """
+        y = grid.array[:, 0]
+        x = grid.array[:, 1]
+        a_y, a_x = self._raw_deflections_in_frame(y, x, xp)
+
+        if self.m == 1:
+            gamma_y, gamma_x, base = self._translation_projection(xp)
+            hyy, hxy, hyx, hxx = self._translation_fields(base, y, x, xp)
+            a_y = a_y - (gamma_y * hyy + gamma_x * hyx)
+            a_x = a_x - (gamma_y * hxy + gamma_x * hxx)
+
+        return xp.stack((a_y, a_x), axis=-1)
 
     @aa.over_sample
     @aa.decorators.to_array
@@ -443,7 +598,7 @@ class PowerLawEllipticalMultipole(PowerLaw):
         rho = axis_ratio / xp.sqrt(
             axis_ratio**2 * xp.cos(theta) ** 2 + xp.sin(theta) ** 2
         )
-        return (
+        convergence = (
             self.einstein_radius_rescaled(xp)
             * k_m
             * (self.slope - 1.0)
@@ -451,6 +606,26 @@ class PowerLawEllipticalMultipole(PowerLaw):
             * rho ** (self.slope - 2.0)
             * xp.cos(self.m * (theta + shape_angle * xp.asarray(np.pi / 180.0)))
         )
+
+        if self.m == 1:
+            gamma_y, gamma_x, base = self._translation_projection(xp)
+            # d kappa_PL / d x_j of the frame power law (kappa = E R^(1 - gamma),
+            # R^2 = x^2 + (y / q)^2): subtract gamma_j d kappa / d x_j, the convergence of
+            # the subtracted translation fields (module docstring).
+            y = grid.array[:, 0]
+            x = grid.array[:, 1]
+            einstein_radius_rescaled = base.einstein_radius_rescaled(xp)
+            radius = xp.sqrt(x**2 + (y / axis_ratio) ** 2 + 1.0e-16)
+            gradient = (
+                einstein_radius_rescaled
+                * (1.0 - self.slope)
+                / radius ** (self.slope + 1.0)
+            )
+            convergence = convergence - gradient * (
+                gamma_y * y / axis_ratio**2 + gamma_x * x
+            )
+
+        return convergence
 
     @aa.decorators.to_array
     @aa.decorators.transform
@@ -463,10 +638,21 @@ class PowerLawEllipticalMultipole(PowerLaw):
             cos_theta, sin_theta, coeff_a, coeff_b, self._harmonic_weights(xp), xp=xp
         )
         potential_1, _, _ = self._n_1_radial_terms(r, xp)
-        return amplitude * (
+        potential = amplitude * (
             r ** (3.0 - self.slope) * sum_1
             + potential_1 * (coeff_a[1] * cos_theta + coeff_b[1] * sin_theta)
         )
+
+        if self.m == 1:
+            gamma_y, gamma_x, base = self._translation_projection(xp)
+            # Subtract gamma_j d psi_PL / d centre_j = -gamma_j alpha_PL,j: the potential of
+            # the subtracted translation fields (module docstring).
+            alpha_y, alpha_x = self._base_deflections_in_frame(
+                base, grid.array[:, 0], grid.array[:, 1], xp
+            )
+            potential = potential - (gamma_y * alpha_y + gamma_x * alpha_x)
+
+        return potential
 
     def convergence_func(self, grid_radius, xp=np):
         """

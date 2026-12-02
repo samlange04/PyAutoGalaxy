@@ -102,7 +102,14 @@ def test__circular_limit__reduces_to_power_law_multipole(m):
     )
 
 
-def test__circular_limit__m_1_differs_from_power_law_multipole_by_a_constant():
+def test__circular_limit__m_1_differs_from_power_law_multipole_by_a_constant_and_translation():
+    """
+    With the projection gauge, the m = 1 at q = 1 differs from `PowerLawMultipole` by a
+    constant deflection (the Paugnat & Gilman counter-term, as before) plus the subtracted
+    translation fields: `gamma_j T_j` with the coefficients the gauge itself solves
+    (`_translation_projection`). The fit below recovers those coefficients to better than a
+    percent with a machine-precision residual.
+    """
     slope = 2.3
 
     elliptical = ag.mp.PowerLawEllipticalMultipole(
@@ -120,13 +127,111 @@ def test__circular_limit__m_1_differs_from_power_law_multipole_by_a_constant():
         ),
     )
 
-    difference = np.asarray(elliptical.deflections_yx_2d_from(grid=GRID)) - np.asarray(
-        circular.deflections_yx_2d_from(grid=GRID)
+    theta = np.linspace(0.0, 2.0 * np.pi, 48, endpoint=False)
+    ring = ag.Grid2DIrregular(
+        values=np.stack(
+            [EINSTEIN_RADIUS * np.sin(theta), EINSTEIN_RADIUS * np.cos(theta)], axis=1
+        )
     )
 
-    np.testing.assert_allclose(difference, np.broadcast_to(difference[0], difference.shape), atol=1.0e-12)
-    assert np.max(np.abs(difference)) > 1.0e-3
+    difference = np.asarray(elliptical.deflections_yx_2d_from(grid=ring)) - np.asarray(
+        circular.deflections_yx_2d_from(grid=ring)
+    )
 
+    # Translation fields T_j = d alpha_PL / d centre_j of the equivalent spherical power law.
+    eps = 1.0e-5
+
+    def pl_deflections(centre):
+        return np.asarray(
+            ag.mp.PowerLawSph(
+                centre=centre, einstein_radius=EINSTEIN_RADIUS, slope=slope
+            ).deflections_yx_2d_from(grid=ring)
+        )
+
+    field_y = (pl_deflections((eps, 0.0)) - pl_deflections((-eps, 0.0))) / (2.0 * eps)
+    field_x = (pl_deflections((0.0, eps)) - pl_deflections((0.0, -eps))) / (2.0 * eps)
+
+    constant = []
+    beta = []
+    residual_max = 0.0
+    for component in range(2):
+        design = np.stack(
+            [np.ones_like(theta), field_y[:, component], field_x[:, component]], axis=1
+        )
+        solution, *_ = np.linalg.lstsq(design, difference[:, component], rcond=None)
+        constant.append(solution[0])
+        beta.append(solution[1:])
+        residual_max = max(
+            residual_max, np.abs(difference[:, component] - design @ solution).max()
+        )
+
+    assert residual_max < 1.0e-9 * np.abs(difference).max()
+    gamma_y, gamma_x, _ = elliptical._translation_projection()
+    np.testing.assert_allclose(
+        np.mean(beta, axis=0), [gamma_y, gamma_x], rtol=1.0e-2
+    )
+    assert np.hypot(*constant) > 1.0e-3  # the counter-term constant is still there
+
+
+def test__m_1_projection_gauge__no_translation_content_on_the_einstein_contour():
+    """
+    The gauge property: the gauged m = 1 deflections carry no component along the two
+    centre-translation fields of the base power law on the Einstein-radius contour, so no
+    centre shift can reproduce any part of them (the centre-multipole degeneracy is removed
+    from the model family). Axis along x, so the sky frame is the major-axis frame.
+    """
+    axis_ratio = 0.6
+    mp = ag.mp.PowerLawEllipticalMultipole(
+        m=1,
+        ell_comps=convert.ell_comps_from(axis_ratio=axis_ratio, angle=0.0),
+        einstein_radius=EINSTEIN_RADIUS,
+        slope=2.2,
+        shape_multipole_comps=convert.multipole_comps_from(K_M, SHAPE_ANGLE, 1),
+    )
+
+    theta = np.linspace(0.0, 2.0 * np.pi, 96, endpoint=False)
+    rho = axis_ratio / np.sqrt(
+        axis_ratio**2 * np.cos(theta) ** 2 + np.sin(theta) ** 2
+    )
+    radius = mp.einstein_radius_major_from() * rho
+    contour = ag.Grid2DIrregular(
+        values=np.stack([radius * np.sin(theta), radius * np.cos(theta)], axis=1)
+    )
+
+    deflections = np.asarray(mp.deflections_yx_2d_from(grid=contour))
+
+    # Translation fields of the same base power law, by finite differences of its centre.
+    eps = 1.0e-5
+
+    def pl_deflections(centre):
+        return np.asarray(
+            ag.mp.PowerLaw(
+                centre=centre,
+                ell_comps=convert.ell_comps_from(axis_ratio=axis_ratio, angle=0.0),
+                einstein_radius=EINSTEIN_RADIUS,
+                slope=2.2,
+            ).deflections_yx_2d_from(grid=contour)
+        )
+
+    field_y = (pl_deflections((eps, 0.0)) - pl_deflections((-eps, 0.0))) / (2.0 * eps)
+    field_x = (pl_deflections((0.0, eps)) - pl_deflections((0.0, -eps))) / (2.0 * eps)
+
+    design = np.concatenate(
+        [
+            np.stack([field_y[:, 0], field_x[:, 0]], axis=1),
+            np.stack([field_y[:, 1], field_x[:, 1]], axis=1),
+        ]
+    )
+    target = np.concatenate([deflections[:, 0], deflections[:, 1]])
+    beta, *_ = np.linalg.lstsq(design, target, rcond=None)
+    residual = target - design @ beta
+
+    # Nothing is absorbable: the residual is the full field and the fitted translation is zero.
+    assert np.sqrt(np.mean(residual**2)) / np.sqrt(np.mean(target**2)) > 0.999
+    assert np.hypot(*beta) < 1.0e-9
+
+    # The gauged field is not itself zero: the lopsidedness orthogonal to translations remains.
+    assert np.sqrt(np.mean(target**2)) > 1.0e-4
 
 @pytest.mark.parametrize("m", [1, 3])
 def test__regular_at_isothermal_slope(m):
