@@ -58,11 +58,7 @@ KNOWN_FAILURES = {
     "centre_jax": set(),
     "small_radii_np": set(),
     "small_radii_jax": set(),
-    # PowerLawEllipticalMultipole (production/hst only): the value at r = 0 is the finite
-    # direction-dependent limit of the harmonic solve, but the JAX gradient with respect to
-    # the centre is NaN there (0/0 through the radial powers). No production path takes that
-    # gradient -- the likelihood and the latent evaluation use values only.
-    "grad_centre": {"PowerLawEllipticalMultipole"},
+    "grad_centre": set(),
     # The potential at r = 0 (NumPy), which must be finite for every profile.
     "psi_centre_np": set(),
 }

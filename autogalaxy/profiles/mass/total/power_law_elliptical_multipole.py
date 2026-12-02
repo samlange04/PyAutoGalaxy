@@ -392,7 +392,12 @@ class PowerLawEllipticalMultipole(PowerLaw):
         y = grid.array[:, 0]
         x = grid.array[:, 1]
         r = xp.sqrt(y**2 + x**2 + 1.0e-16)
-        return r, xp.arctan2(y, x)
+        # arctan2's gradient is 0/0 at the origin. Selecting a unit x there leaves the value
+        # unchanged (arctan2(0, 0) = 0 = arctan2(0, 1) by the numpy convention) and makes the
+        # gradient finite: off the origin x_safe is x, at it the constant branch carries zero
+        # gradient and d arctan2(y, 1) / dy = 1 (PyAutoGalaxy#769 centre audit).
+        x_safe = xp.where(y**2 + x**2 == 0.0, 1.0, x)
+        return r, xp.arctan2(y, x_safe)
 
     @aa.decorators.to_vector_yx
     @aa.decorators.transform(rotate_back=True)
