@@ -66,11 +66,69 @@ def _xp_from(*values):
 # The dPIEPotential and dPIEPotentialSph profiles are modified from the original `dPIEPotential` and `dPIEPotentialSph`, which were implemented to PyAutoLens by Jackson O'Donnell.
 
 
+# |t| below which log(1 + t) / t is evaluated from its Taylor series; the series is truncated at
+# t^5 / 6, so its error is below |t|^6 / 7 ~ 1e-19 there.
+_LOG1P_OVER_T_SERIES_MAX = 1.0e-3
+
+
+def _log1p_over_t(t, xp=np):
+    """
+    Returns ``g(t) = log(1 + t) / t`` for complex ``t``, regular (and equal to 1) at ``t = 0``.
+
+    Small ``|t|`` use the series ``1 - t/2 + t^2/3 - t^3/4 + t^4/5 - t^5/6``; the rest use
+    ``_complex_log1p``. This is a double-``where``: the series points are swapped for a safe value
+    before the division, so the value and the JAX gradient are finite at ``t = 0``.
+    """
+    small = xp.abs(t) < _LOG1P_OVER_T_SERIES_MAX
+    series = 1.0 + t * (
+        -1.0 / 2.0
+        + t * (1.0 / 3.0 + t * (-1.0 / 4.0 + t * (1.0 / 5.0 + t * (-1.0 / 6.0))))
+    )
+    t_safe = xp.where(small, 0.5, t)
+    return xp.where(small, series, _complex_log1p(t_safe, xp=xp) / t_safe)
+
+
+def _v_over_zden(x, y, eps, sqe, rem2, rcore, xp=np):
+    """
+    Returns ``v / zden`` with ``v = (znum - zden) / sqrt(eps)`` for one core radius of the Kassiola &
+    Kovner (1993) Eq. 4.1.2 integral (see ``_ci05``), written without a division by ``sqrt(eps)``.
+
+    With ``q = (1 - eps) / (1 + eps)``, ``w = sqrt(rcore^2 + rem2)``,
+    ``znum = q x + i (2 sqrt(eps) w - y / q)`` and ``zden = x + i (2 rcore sqrt(eps) - y)``:
+
+        znum - zden = sqrt(eps) * [-2 sqrt(eps) x / (1 + eps) + i (2 (w - rcore) - 2 sqrt(eps) y / (1 - eps))],
+
+    since ``q - 1 = -2 eps / (1 + eps)`` and ``1 / q - 1 = 2 eps / (1 - eps)``. ``w - rcore`` is written
+    as ``rem2 / (w + rcore)``, which does not cancel at small ``rem2``.
+    """
+    w = xp.sqrt(rcore * rcore + rem2)
+    w_minus_rcore = rem2 / (w + rcore)
+    zden = x + 1j * (2.0 * rcore * sqe - y)
+    v = -2.0 * sqe * x / (1.0 + eps) + 1j * (
+        2.0 * w_minus_rcore - 2.0 * sqe * y / (1.0 - eps)
+    )
+    return v / zden
+
+
 def _ci05(x, y, eps, rcore, xp=np):
     """
     Returns the first derivatives of the lens potential as complex number I'* = (∂ψ/∂x + i ∂ψ/∂y) / E0 for PIEMass at any positions (x,y),
     see Kassiola & Kovner(1993) Eq. 4.1.2, which is the integral of Eq. 2.3.8.
     Note here b0(or called E0) is out of the `_ci05`.
+
+    Eq. 4.1.2 is ``I'* = zci * log(znum / zden)`` with ``zci = -i (1 - eps^2) / (2 sqrt(eps))``. At
+    ``eps = 0``, ``znum = zden``, so as written it is ``inf * log(1)`` (NaN), and at small ``eps`` the
+    logarithm of a ratio near 1 cancels. It is evaluated here in a form regular at ``eps = 0``:
+    with ``znum - zden = sqrt(eps) v`` (see ``_v_over_zden``) and ``t = sqrt(eps) v / zden``,
+
+        log(znum / zden) = log1p(t) = t g(t),    g(t) = log1p(t) / t,
+
+    so ``I'* = -i (1 - eps^2) / 2 * g(t) * v / zden``. The ``1 / sqrt(eps)`` cancels analytically, and at
+    ``eps = 0`` this is exactly the circular PIE, ``(sqrt(r^2 + rcore^2) - rcore) / r^2 * (x + i y)``. For
+    ``eps >= 1e-5`` (Lenstool's clamp) it is the same principal-branch value as Eq. 4.1.2, to rounding.
+
+    Where ``zden`` is zero at the centre (``eps = 0`` or ``rcore = 0``) the centre is evaluated on a
+    safe input and set to its limit 0 afterwards (a double-``where``, so the JAX gradient is finite).
 
     Parameters
     ----------
@@ -84,36 +142,20 @@ def _ci05(x, y, eps, rcore, xp=np):
         The value of the I'* term.
     """
     sqe = xp.sqrt(eps)
-    axis_ratio = (1.0 - eps) / (1.0 + eps)
-    cxro = (1.0 + eps) * (1.0 + eps)
-    cyro = (1.0 - eps) * (1.0 - eps)
-    rem2 = x * x / cxro + y * y / cyro
-    ##### I'* = zres = zci * ln(zis) = zci * ln(znum / zden), see Eq. 4.1.2 #####
 
-    # Define intermediate complex variables
-    zci = xp.array(0.0 + 1j * (-0.5 * (1.0 - eps * eps) / sqe), dtype=xp.complex128)
-    znum = xp.complex128(
-        axis_ratio * x
-        + 1j * (2.0 * sqe * xp.sqrt(rcore * rcore + rem2) - y / axis_ratio)
-    )
-    zden = xp.complex128(x + 1j * (2.0 * rcore * sqe - y))
+    is_degenerate_centre = (x == 0.0) & (y == 0.0) & (rcore * sqe == 0.0)
+    x = xp.where(is_degenerate_centre, 1.0, x)
+    y = xp.where(is_degenerate_centre, 0.0, y)
 
-    # zis = znum / zden = (a+bi)/(c+di) = [(ac+bd)+(bc-ad i)] / (c^2+d^2)
-    norm = zden.real * zden.real + zden.imag * zden.imag  # |zden|^2
-    zis_re = (znum.real * zden.real + znum.imag * zden.imag) / norm
-    zis_im = (znum.imag * zden.real - znum.real * zden.imag) / norm
-    zis = xp.complex128(zis_re + 1j * zis_im)
+    rem2 = x * x / ((1.0 + eps) * (1.0 + eps)) + y * y / ((1.0 - eps) * (1.0 - eps))
 
-    # ln(zis) = ln(|zis|) + i*Arg(zis)
-    zis_mag = xp.abs(zis)
-    zis_re = xp.log(zis_mag)
-    zis_im = xp.angle(zis)
-    zis = xp.complex128(zis_re + 1j * zis_im)
+    v_over_zden = _v_over_zden(x=x, y=y, eps=eps, sqe=sqe, rem2=rem2, rcore=rcore, xp=xp)
 
-    # I'* = zres = zci * ln(zis)
-    zres = zci * zis
+    # I'* = zci * log1p(t) = -i (1 - eps^2) / 2 * g(t) * v / zden
+    t = sqe * v_over_zden
+    zres = -0.5j * (1.0 - eps * eps) * _log1p_over_t(t, xp=xp) * v_over_zden
 
-    return zres
+    return xp.where(is_degenerate_centre, 0.0, zres)
 
 
 def _ci05f(x, y, eps, rcore, rcut, xp=np):
@@ -124,6 +166,15 @@ def _ci05f(x, y, eps, rcore, rcut, xp=np):
     Note here (b0 * ra / (rs - ra)) is out of the `_ci05f`. The only difference of integral of Eq. 2.3.8 between dPIEMass and PIEMass is the \\kappa:
     \\kappa(r_{em})_{dPIEMass} = rs / (rs - ra) * (\\kappa_{PIEMass,ra} - \\kappa_{PIEMass,rs}).
     I*_{dPIEMass} = ra / (rs - ra) * (I*_{PIEMass}(ra) - I*_{PIEMass}(ra))
+
+    As in Lenstool this is ``zci * log(zis_rc / zis_rcut)``, the logarithm of the ratio of the two
+    ``znum / zden`` (one principal branch), evaluated in the form regular at ``eps = 0`` of ``_ci05``:
+    with ``zis = 1 + sqrt(eps) v / zden`` for each radius,
+
+        zis_rc / zis_rcut - 1 = sqrt(eps) V,    V = (v_rc / zden_rc - v_rcut / zden_rcut) / zis_rcut,
+
+    so ``I'* = -i (1 - eps^2) / 2 * g(sqrt(eps) V) * V``, which at ``eps = 0`` is exactly the circular
+    dPIE difference of ``_ci05``.
 
     Parameters
     ----------
@@ -139,52 +190,33 @@ def _ci05f(x, y, eps, rcore, rcut, xp=np):
         The value of the I'* term.
     """
     sqe = xp.sqrt(eps)
-    axis_ratio = (1.0 - eps) / (1.0 + eps)
-    cxro = (1.0 + eps) * (1.0 + eps)
-    cyro = (1.0 - eps) * (1.0 - eps)
-    rem2 = x * x / cxro + y * y / cyro
 
-    ##### I'* = zres_rc - zres_rcut = zci * ln(zis_rc / zis_rcut) = zci * ln((znum_rc / zden_rc) / (znum_rcut / zden_rcut)) #####
+    # rcore < rcut, so zden_rc (and, at eps = 0, zden_rcut) is the one that vanishes at the centre.
+    is_degenerate_centre = (x == 0.0) & (y == 0.0) & (rcore * sqe == 0.0)
+    x = xp.where(is_degenerate_centre, 1.0, x)
+    y = xp.where(is_degenerate_centre, 0.0, y)
 
-    # Define intermediate complex variables
-    zci = xp.array(0.0 + 1j * (-0.5 * (1.0 - eps * eps) / sqe), dtype=xp.complex128)
-    znum_rc = xp.complex128(
-        axis_ratio * x
-        + 1j * (2.0 * sqe * xp.sqrt(rcore * rcore + rem2) - y / axis_ratio)
-    )  # a + bi
-    zden_rc = xp.complex128(x + 1j * (2.0 * rcore * sqe - y))  # c + di
-    znum_rcut = xp.complex128(
-        axis_ratio * x + 1j * (2.0 * sqe * xp.sqrt(rcut * rcut + rem2) - y / axis_ratio)
-    )  # a + ei
-    zden_rcut = xp.complex128(x + 1j * (2.0 * rcut * sqe - y))  # c + fi
+    rem2 = x * x / ((1.0 + eps) * (1.0 + eps)) + y * y / ((1.0 - eps) * (1.0 - eps))
 
-    # zis_rc = znum_rc / zden_rc = (a+bi)/(c+di)
-    # zis_rcut = znum_rcut / zden_rcut = (a+ei)/(c+fi)
-    # zis_tot = zis_rc / zis_rcut = (znum_rc / zden_rc) / (znum_rcut / zden_rcut)
-    #                             = [(ac - bf) + (af + bc)i] / [(ac - de) + (ad + ce)i]
-    #                             = (aa + bb*i) / (cc + dd*i)
-    #                             = (aa + bb*i) * (cc -dd*i) / (cc^2 + dd^2)
-    #                             = [(aa*cc + bb*dd) / (cc^ + dd^2)] + [(bb*cc - aa*dd) / (cc^2 + dd^2)]*i
-    #                             =                 aaa              +                 bbb*i
-    aa = znum_rc.real * zden_rc.real - znum_rc.imag * zden_rcut.imag  # ac - bf
-    bb = znum_rc.real * zden_rcut.imag + znum_rc.imag * zden_rc.real  # af + bc
-    cc = znum_rc.real * zden_rc.real - zden_rc.imag * znum_rcut.imag  # ac - de
-    dd = znum_rc.real * zden_rc.imag + zden_rc.real * znum_rcut.imag  # ad + ce
-    norm = cc * cc + dd * dd
-    aaa = (aa * cc + bb * dd) / norm
-    bbb = (bb * cc - aa * dd) / norm
-    zis_tot = xp.complex128(aaa + 1j * bbb)
+    v_over_zden_rc = _v_over_zden(
+        x=x, y=y, eps=eps, sqe=sqe, rem2=rem2, rcore=rcore, xp=xp
+    )
+    v_over_zden_rcut = _v_over_zden(
+        x=x, y=y, eps=eps, sqe=sqe, rem2=rem2, rcore=rcut, xp=xp
+    )
 
-    # ln(zis_tot) = ln(|zis_tot|) + i*Arg(zis_tot)
-    zis_tot_mag = xp.abs(zis_tot)
-    zr_re = xp.log(zis_tot_mag)
-    zr_im = xp.angle(zis_tot)
-    zr = xp.complex128(zr_re + 1j * zr_im)
+    # zis_tot - 1 = (zis_rc - zis_rcut) / zis_rcut = sqrt(eps) * big_v
+    big_v = (v_over_zden_rc - v_over_zden_rcut) / (1.0 + sqe * v_over_zden_rcut)
 
-    # I'* = zci * ln(zis_tot)
-    zres = zci * zr
+    # I'* = zci * log(zis_tot) = -i (1 - eps^2) / 2 * g(sqrt(eps) big_v) * big_v
+    zres = -0.5j * (1.0 - eps * eps) * _log1p_over_t(sqe * big_v, xp=xp) * big_v
 
-    return zres
+    return xp.where(is_degenerate_centre, 0.0, zres)
+
+
+# The lowest ellipticity the Hessian (`_mdci05`) and potential (`_pi05`) are evaluated at; both divide
+# by sqrt(eps). Lenstool clamps the ellipticity to this value at setup (set_lens.c).
+_HESSIAN_POTENTIAL_MIN_ELLIP = 1.0e-5
 
 
 def _mdci05(x, y, eps, rcore, b0, xp=np):
@@ -203,7 +235,15 @@ def _mdci05(x, y, eps, rcore, b0, xp=np):
     -------
     complex
         The value of the I'* term.
+
+    Notes
+    -----
+    This expression divides by ``sqrt(eps)`` (through ``ci``), so it is degenerate at ``eps = 0``.
+    The deflections (``_ci05`` / ``_ci05f``) are exact through ``eps = 0``, but the Hessian keeps a
+    local floor ``eps >= 1e-5`` (Lenstool's clamp, previously applied in ``_ellip``), so its values
+    are unchanged: below the floor it is that of the 1e-5 ellipse.
     """
+    eps = xp.maximum(eps, _HESSIAN_POTENTIAL_MIN_ELLIP)
 
     # Calculate intermediate values
     # I*(x,y) = b0 * ci * (-i) * (ln{ q * x + (2.0 * sqe * wrem - y * 1/q )*i} - ln{ x + (2.0 * rcore * sqe - y)*i})
@@ -273,6 +313,24 @@ def _mdci05(x, y, eps, rcore, b0, xp=np):
     return a, b, c, d
 
 
+def _complex_log1p(w, xp=np):
+    """
+    ``log(1 + w)`` for complex ``w`` without cancellation at small ``|w|``, from real ``log1p``
+    and ``arctan2`` (NumPy's complex ``log1p`` drops the real part of a small argument).
+    """
+    u = w.real
+    v = w.imag
+    return 0.5 * xp.log1p(u * (2.0 + u) + v * v) + 1j * xp.arctan2(v, 1.0 + u)
+
+
+def _complex_arctanh(t, xp=np):
+    """
+    The principal ``arctanh(t) = (log1p(t) - log1p(-t)) / 2`` for complex ``t``, accurate at small
+    ``|t|`` (see ``_complex_log1p``).
+    """
+    return 0.5 * (_complex_log1p(t, xp=xp) - _complex_log1p(-t, xp=xp))
+
+
 def _pi05(x, y, eps, rcore, xp=np):
     """
     Returns the lensing potential psi / b0 of the single-core PIEMass (Kassiola &
@@ -288,7 +346,33 @@ def _pi05(x, y, eps, rcore, xp=np):
         The ellipticity of the corresponding profiles.
     rcore
         The core radius of the corresponding profiles.
+
+    Notes
+    -----
+    Lenstool writes the two logarithms as ``a1 = ln(cosh^2(eta) / (b1 b2))`` and
+    ``a2 = ln(b1 / b2)`` with ``b1, b2 = cosh(eta +- zeta)``. Both arguments tend to 1 near the
+    centre (zeta -> 0), so they cancel and psi loses all its digits below r ~ 1e-9". They are
+    evaluated here through the identities ``b1 b2 = cosh^2(eta) + sinh^2(zeta)`` and
+    ``b1 / b2 = (1 + tanh(eta) tanh(zeta)) / (1 - tanh(eta) tanh(zeta))``, i.e.
+
+        a1 = -log1p(sinh^2(zeta) / cosh^2(eta)),    a2 = 2 arctanh(tanh(eta) tanh(zeta)),
+
+    with ``zeta = asinh(r_em / rcore) / 2``, which are the same principal-branch values without
+    cancellation. psi goes to 0 like r^2 at the centre, where the direction ``(x, y) / z`` is
+    undefined: the exact centre is evaluated on a safe input and set to its limit 0 afterwards
+    (a double-``where``, so the JAX gradient is finite there too; PyAutoGalaxy#774).
+
+    This expression divides by ``sqrt(eps)`` (through ``ci``), so it is degenerate at ``eps = 0``. The
+    deflections (``_ci05`` / ``_ci05f``) are exact through ``eps = 0``, but the potential keeps a local
+    floor ``eps >= 1e-5`` (Lenstool's clamp, previously applied in ``_ellip``), so its values are
+    unchanged: below the floor it is that of the 1e-5 ellipse.
     """
+    eps = xp.maximum(eps, _HESSIAN_POTENTIAL_MIN_ELLIP)
+
+    is_centre = (x == 0.0) & (y == 0.0)
+    x = xp.where(is_centre, 1.0, x)
+    y = xp.where(is_centre, 0.0, y)
+
     sqe = xp.sqrt(eps)
     ci = 0.5 * (1.0 - eps**2) / sqe
     cxro = (1.0 + eps) ** 2
@@ -298,18 +382,24 @@ def _pi05(x, y, eps, rcore, xp=np):
     e2 = 2.0 * sqe / (1.0 + eps)
     z = xp.sqrt(x**2 + y**2)
 
-    eta = -0.5 * xp.arcsinh(e1 * y / z) + 0.5j * xp.arcsin(e2 * x / z)
-    zeta = 0.5 * xp.log((xp.sqrt(rem2) + xp.sqrt(rcore**2 + rem2)) / rcore) + 0.0j
+    # eta = eta_re + i eta_im is complex and zeta is real; their hyperbolic functions are built
+    # from real ones, because the complex sinh / cosh of JAX lose relative precision near 0.
+    eta_re = -0.5 * xp.arcsinh(e1 * y / z)
+    eta_im = 0.5 * xp.arcsin(e2 * x / z)
+    zeta = 0.5 * xp.arcsinh(xp.sqrt(rem2) / rcore)
 
-    b1 = xp.cosh(eta + zeta)
-    b2 = xp.cosh(eta - zeta)
-    a1 = xp.log(xp.cosh(eta) ** 2 / (b1 * b2))
-    a2 = xp.log(b1 / b2)
-    c1 = xp.sinh(2.0 * eta) * a1
+    sinh_eta = xp.sinh(eta_re) * xp.cos(eta_im) + 1j * xp.cosh(eta_re) * xp.sin(eta_im)
+    cosh_eta = xp.cosh(eta_re) * xp.cos(eta_im) + 1j * xp.sinh(eta_re) * xp.sin(eta_im)
+
+    a1 = -_complex_log1p(xp.sinh(zeta) ** 2 / cosh_eta**2, xp=xp)
+    a2 = 2.0 * _complex_arctanh(sinh_eta / cosh_eta * xp.tanh(zeta), xp=xp)
+    c1 = 2.0 * sinh_eta * cosh_eta * a1
     c2 = xp.sinh(2.0 * zeta) * a2
     ckk = c1 + c2
 
-    return ci * rcore / xp.sqrt(rem2) * (ckk.imag * x - ckk.real * y)
+    psi = ci * rcore / xp.sqrt(rem2) * (ckk.imag * x - ckk.real * y)
+
+    return xp.where(is_centre, 0.0, psi)
 
 
 class PIEMass(MassProfile):
@@ -355,12 +445,17 @@ class PIEMass(MassProfile):
         self.b0 = b0
 
     def _ellip(self, xp=np):
-        ellip = xp.sqrt(self.ell_comps[0] ** 2 + self.ell_comps[1] ** 2)
-        # The ci05 deflection integral is degenerate (NaN) at exactly zero ellipticity;
-        # Lenstool clamps to 1e-5 at setup for the same reason (set_lens.c).
-        MIN_ELLIP = 0.00001
+        # `sqrt` has a NaN JAX gradient at ell_comps = (0, 0); traced components are nudged off
+        # the origin there (`convert._nudge_off_origin`, PyAutoGalaxy#774). Values are unchanged.
+        ell_comps_1 = convert._nudge_off_origin(
+            self.ell_comps[0], self.ell_comps[1], xp=xp
+        )
+        ellip = xp.sqrt(self.ell_comps[0] ** 2 + ell_comps_1**2)
+        # No lower clamp: the deflections (`_ci05` / `_ci05f`) are exact through ellip = 0, so
+        # value and ell_comps gradient follow the e -> 0 limit (PyAutoGalaxy#777). Lenstool's
+        # 1e-5 clamp (set_lens.c) is kept locally in the Hessian and potential (`_mdci05`, `_pi05`).
         MAX_ELLIP = 0.99999
-        return xp.clip(ellip, MIN_ELLIP, MAX_ELLIP)
+        return xp.minimum(ellip, MAX_ELLIP)
 
     @aa.decorators.to_vector_yx
     @aa.decorators.transform(rotate_back=True)
@@ -661,12 +756,17 @@ class dPIEMassB0(MassProfile):
         )
 
     def _ellip(self, xp=np):
-        ellip = xp.sqrt(self.ell_comps[0] ** 2 + self.ell_comps[1] ** 2)
-        # The ci05 deflection integral is degenerate (NaN) at exactly zero ellipticity;
-        # Lenstool clamps to 1e-5 at setup for the same reason (set_lens.c).
-        MIN_ELLIP = 0.00001
+        # `sqrt` has a NaN JAX gradient at ell_comps = (0, 0); traced components are nudged off
+        # the origin there (`convert._nudge_off_origin`, PyAutoGalaxy#774). Values are unchanged.
+        ell_comps_1 = convert._nudge_off_origin(
+            self.ell_comps[0], self.ell_comps[1], xp=xp
+        )
+        ellip = xp.sqrt(self.ell_comps[0] ** 2 + ell_comps_1**2)
+        # No lower clamp: the deflections (`_ci05` / `_ci05f`) are exact through ellip = 0, so
+        # value and ell_comps gradient follow the e -> 0 limit (PyAutoGalaxy#777). Lenstool's
+        # 1e-5 clamp (set_lens.c) is kept locally in the Hessian and potential (`_mdci05`, `_pi05`).
         MAX_ELLIP = 0.99999
-        return xp.clip(ellip, MIN_ELLIP, MAX_ELLIP)
+        return xp.minimum(ellip, MAX_ELLIP)
 
     @aa.decorators.to_vector_yx
     @aa.decorators.transform(rotate_back=True)
@@ -830,8 +930,11 @@ class dPIEMassB0(MassProfile):
         return factor * (pot_core - pot_cut)
 
 
-class dPIEMassB0Sph(dPIEMassB0):
-    r"""Spherical dual pseudo-isothermal mass distribution in the internal
+class dPIEMassB0Sph(
+    dPIEMassB0, fixed={"ell_comps": (0.0, 0.0)}, defaults={"ra": 0.1, "b0": 1.0}
+):
+    r"""
+    Spherical dual pseudo-isothermal mass distribution in the internal
     (``ra``, ``rs``, ``b0``) parameterisation.
 
     **This is the non-standard parameterisation** — the default spherical dPIE is
@@ -869,55 +972,31 @@ class dPIEMassB0Sph(dPIEMassB0):
     Kassiola & Kovner (1993), ApJ, 417, 450.
     Eliasdottir et al. (2007), arXiv:0710.5636.
     Limousin et al. (2005), A&A, 461, 881.
+
+    The dual Pseudo Isothermal Elliptical Mass Distribution(dPIEMass) profiles without ellipticity, which is a *two component PIEMass* with both a core radius and a truncation radius,
+    see Eliasdottir (2007): https://arxiv.org/abs/0710.5636
+    This profile is ported from Lenstool's C code, which has the same formulation.
+
+    This proflie describes an spherical isothermal mass distribution with a finite core, \rho r^{-2} while in the transition region (ra<=R<=rs),
+    and \rho r^{-4} in the outer parts:
+    \rho \propto [(ra^2 + R^2) (rs^2 + R^2)]^{-1}
+
+    The convergence is given by two PIEMass with core radius ra and rs:
+    \kappa(r_{em}) = rs / (rs - ra) * (\kappa_{PIEMass,ra} - \kappa_{PIEMass,rs})
+                    = b_0 / 2 * rs / (rs - ra) * ( \frac{1}{\sqrt{ ra^2 + r_{em}^2}} - \frac{1}{\sqrt{ rs^2 + r_{em}^2}} )
+    where r_{em}^2 = x^2 / (1 + \epsilon)^2 + y^2 / (1 - \epsilon)^2.
+    Note in Eliasdottir (2007), E0 = 6\pi * \sigma_{dPIEPotential}^2 / c^2 * (D_{LS} / D_{S}). Eliasdottir's E0 is not the same as E0 in Kassiola & Kovner(1993) which is also b0.
+    There is \frac{\sigma_{dPIEPotential}^2}{\sigma_0^2} = \frac{2}{3} 
+    rac{rs^2}{rs^2-ra^2},
+    thus E0(Kassiola & Kovner(1993)) = b0 = E0(Eliasdottir (2007)) * (rs^2 - ra^2) / rs^2. So when s->\infty and a->0, they are equivalent.
+
+    In this implementation:
+    - `ra` is the core radius in unit of arcseconds.
+    - `rs` is the truncation radius in unit of arcseconds.
+    - `b0` is the lens strength in unit of arcseconds, when ra->0 & rs->\infty & q->1, b0 is the Einstein radius.
+      `b0` is related to the central velocity dispersion \sigma_0: b_0 = 4\pi * \sigma_0^2 / c^2 * (D_{LS} / D_{S})
+      `b0` is not in the Intermediate-Axis-Convention for its r_{em}^2 = x^2 / (1 + \epsilon)^2 + y^2 / (1 - \epsilon)^2
     """
-
-    def __init__(
-        self,
-        centre: Tuple[float, float] = (0.0, 0.0),
-        ra: float = 0.1,
-        rs: float = 2.0,
-        b0: float = 1.0,
-    ):
-        """
-        The dual Pseudo Isothermal Elliptical Mass Distribution(dPIEMass) profiles without ellipticity, which is a *two component PIEMass* with both a core radius and a truncation radius,
-        see Eliasdottir (2007): https://arxiv.org/abs/0710.5636
-        This profile is ported from Lenstool's C code, which has the same formulation.
-
-        This proflie describes an spherical isothermal mass distribution with a finite core, \\rho r^{-2} while in the transition region (ra<=R<=rs),
-        and \\rho r^{-4} in the outer parts:
-        \\rho \\propto [(ra^2 + R^2) (rs^2 + R^2)]^{-1}
-
-        The convergence is given by two PIEMass with core radius ra and rs:
-        \\kappa(r_{em}) = rs / (rs - ra) * (\\kappa_{PIEMass,ra} - \\kappa_{PIEMass,rs})
-                        = b_0 / 2 * rs / (rs - ra) * ( \\frac{1}{\\sqrt{ ra^2 + r_{em}^2}} - \\frac{1}{\\sqrt{ rs^2 + r_{em}^2}} )
-        where r_{em}^2 = x^2 / (1 + \\epsilon)^2 + y^2 / (1 - \\epsilon)^2.
-        Note in Eliasdottir (2007), E0 = 6\\pi * \\sigma_{dPIEPotential}^2 / c^2 * (D_{LS} / D_{S}). Eliasdottir's E0 is not the same as E0 in Kassiola & Kovner(1993) which is also b0.
-        There is \\frac{\\sigma_{dPIEPotential}^2}{\\sigma_0^2} = \\frac{2}{3} \frac{rs^2}{rs^2-ra^2},
-        thus E0(Kassiola & Kovner(1993)) = b0 = E0(Eliasdottir (2007)) * (rs^2 - ra^2) / rs^2. So when s->\\infty and a->0, they are equivalent.
-
-        In this implementation:
-        - `ra` is the core radius in unit of arcseconds.
-        - `rs` is the truncation radius in unit of arcseconds.
-        - `b0` is the lens strength in unit of arcseconds, when ra->0 & rs->\\infty & q->1, b0 is the Einstein radius.
-          `b0` is related to the central velocity dispersion \\sigma_0: b_0 = 4\\pi * \\sigma_0^2 / c^2 * (D_{LS} / D_{S})
-          `b0` is not in the Intermediate-Axis-Convention for its r_{em}^2 = x^2 / (1 + \\epsilon)^2 + y^2 / (1 - \\epsilon)^2
-
-        Parameters
-        ----------
-        centre
-            The (y,x) arc-second coordinates of the profile centre.
-        ra
-            The inner core radius in arcseconds.
-        rs
-            The outer truncation radius in arcseconds.
-        b0
-            The lens strength in arcseconds.
-        """
-        super().__init__(centre=centre, ell_comps=(0.0, 0.0))
-
-        self.ra = ra
-        self.rs = rs
-        self.b0 = b0
 
     @classmethod
     def from_lenstool(
@@ -990,6 +1069,11 @@ class dPIEMassB0Sph(dPIEMassB0):
         deflection_y = \\alpha * grid[:, 0] / R
                      = grid[:, 0] * b0 * s / (s - a) * (\\sqrt{R^2 + a^2} - a - \\sqrt{R^2 + s^2} + s) / R^2
 
+        The last factor is evaluated in the stable form 1 / (\\sqrt{R^2 + a^2} + a) - 1 / (\\sqrt{R^2 + s^2} + s),
+        so the deflection of a cored profile (a > 0) goes continuously to 0 at the centre. For a = 0 the
+        profile is singular and the deflection at exactly R = 0 is 0 by convention (the symmetric average of
+        the direction-dependent limit), with a finite JAX gradient there.
+
         Parameters
         ----------
         grid
@@ -997,11 +1081,29 @@ class dPIEMassB0Sph(dPIEMassB0):
         """
         a = self.ra
         s = self.rs
-        # radii = self.radial_grid_from(grid=grid, xp=xp, **kwargs)
-        # R2 = radii * radii
         R2 = grid.array[:, 1] * grid.array[:, 1] + grid.array[:, 0] * grid.array[:, 0]
-        factor = xp.sqrt(R2 + a * a) - a - xp.sqrt(R2 + s * s) + s
-        factor *= self.b0 * s / (s - a) / R2
+
+        # Evaluated as written, (\\sqrt{R^2 + a^2} - a - \\sqrt{R^2 + s^2} + s) / R^2 is 0/0 at R = 0 and
+        # cancels to zero for R below ~1e-8 a. Each difference is rewritten as
+        # \\sqrt{R^2 + a^2} - a = R^2 / (\\sqrt{R^2 + a^2} + a), so the R^2 cancels analytically:
+        #
+        #     factor = 1 / (\\sqrt{R^2 + a^2} + a) - 1 / (\\sqrt{R^2 + s^2} + s),
+        #
+        # which is finite at R = 0 for a core (a > 0), where it tends to 1 / (2a) - 1 / (2s), so the
+        # deflection goes continuously to 0 there.
+        #
+        # With no core (a = 0) the profile is singular: |alpha| tends to b0 at R -> 0 along a
+        # direction-dependent limit, and by convention (PyAutoGalaxy#769) the deflection at R = 0 is
+        # exactly 0, the symmetric average of that limit. This is a double-`where`: the point
+        # R^2 + a^2 = 0 is swapped for a safe value before the square root, so the value and the
+        # JAX gradient are both finite there.
+        is_singular_centre = (R2 + a * a) == 0.0
+        R2_safe = xp.where(is_singular_centre, 1.0, R2)
+        factor = 1.0 / (xp.sqrt(R2_safe + a * a) + a) - 1.0 / (
+            xp.sqrt(R2_safe + s * s) + s
+        )
+        factor = xp.where(is_singular_centre, 0.0, factor)
+        factor *= self.b0 * s / (s - a)
 
         # This is in axes aligned to the major/minor axis
         deflection_x = grid.array[:, 1] * factor

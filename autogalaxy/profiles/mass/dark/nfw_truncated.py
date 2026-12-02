@@ -5,6 +5,7 @@ import autoarray as aa
 
 from autogalaxy.cosmology.model import LensingCosmology
 from autogalaxy.profiles.mass.dark.abstract import AbstractgNFW, coord_func_f_from
+from autogalaxy.profiles.mass.dark import mcr_util
 
 
 def coord_func_k_from(grid_radius, tau, xp=np):
@@ -278,21 +279,22 @@ class NFWTruncatedSph(AbstractgNFW):
         grid
             The grid of (y,x) arc-second coordinates the deflection angles are computed on.
         """
-
-        eta = xp.multiply(
-            1.0 / self.scale_radius,
-            self.radial_grid_from(grid=grid, xp=xp, **kwargs).array,
-        )
+        # The radius and direction are formed through `_safe_radial_grid_from`, not `sqrt` and
+        # `arctan2` of the raw grid, so a grid point exactly on the centre gets a zero deflection
+        # with a finite JAX gradient (as `vmapped_deflections_from` already does).
+        radius, radius_safe = self._safe_radial_grid_from(grid=grid, xp=xp)
 
         deflection_grid = (
             4.0
             * self.kappa_s
             * self.scale_radius
-            * radial_deflection_func_sph_from(grid_radius=eta, tau=self.tau, xp=xp)
+            * radial_deflection_func_sph_from(
+                grid_radius=radius / self.scale_radius, tau=self.tau, xp=xp
+            )
         )
 
-        return self._cartesian_grid_via_radial_from(
-            grid=grid, radius=deflection_grid, xp=xp
+        return self._cartesian_grid_via_radial_safe_from(
+            grid=grid, radius=deflection_grid, radius_safe=radius_safe, xp=xp
         )
 
     def deflection_func_sph(self, grid_radius, xp=np):
@@ -471,16 +473,13 @@ class NFWTruncatedSph(AbstractgNFW):
             Overdensity threshold defining the truncation radius.  The default
             value of 100 sets the truncation at r_100.
         """
-        from autogalaxy.cosmology.model import Planck15
 
-        if cosmology is None:
-            cosmology = Planck15()
-
-        critical_density = cosmology.critical_density(redshift_halo)
-        kpc_per_arcsec = cosmology.kpc_per_arcsec_from(redshift=redshift_halo)
-        critical_surface_density = cosmology.critical_surface_density_between_redshifts_solar_mass_per_kpc2_from(
-            redshift_0=redshift_halo,
-            redshift_1=redshift_source,
+        critical_density, critical_surface_density, kpc_per_arcsec = (
+            mcr_util.lensing_units_from(
+                redshift_object=redshift_halo,
+                redshift_source=redshift_source,
+                cosmology=cosmology,
+            )
         )
 
         r200_kpc = (
@@ -540,16 +539,13 @@ class NFWTruncatedSph(AbstractgNFW):
             ``(m200_solar_mass, concentration)``.
         """
         from scipy.optimize import fsolve
-        from autogalaxy.cosmology.model import Planck15
 
-        if cosmology is None:
-            cosmology = Planck15()
-
-        critical_density = cosmology.critical_density(redshift_halo)
-        kpc_per_arcsec = cosmology.kpc_per_arcsec_from(redshift=redshift_halo)
-        critical_surface_density = cosmology.critical_surface_density_between_redshifts_solar_mass_per_kpc2_from(
-            redshift_0=redshift_halo,
-            redshift_1=redshift_source,
+        critical_density, critical_surface_density, kpc_per_arcsec = (
+            mcr_util.lensing_units_from(
+                redshift_object=redshift_halo,
+                redshift_source=redshift_source,
+                cosmology=cosmology,
+            )
         )
 
         rs_kpc = scale_radius * kpc_per_arcsec

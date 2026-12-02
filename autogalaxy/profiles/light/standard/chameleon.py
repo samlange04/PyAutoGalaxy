@@ -7,6 +7,7 @@ from autogalaxy.profiles.light.abstract import LightProfile
 from autogalaxy.profiles.light.decorators import (
     check_operated_only,
 )
+from autogalaxy.profiles import radial
 
 
 class Chameleon(LightProfile):
@@ -63,29 +64,14 @@ class Chameleon(LightProfile):
             The radial distances from the centre of the profile, for each coordinate on the grid.
         """
 
-        axis_ratio_factor = (1.0 + self.axis_ratio(xp)) ** 2.0
-
         return xp.multiply(
             self._intensity / (1 + self.axis_ratio(xp)),
-            xp.add(
-                xp.divide(
-                    1.0,
-                    xp.sqrt(
-                        xp.add(
-                            xp.square(grid_radii.array),
-                            (4.0 * self.core_radius_0**2.0) / axis_ratio_factor,
-                        )
-                    ),
-                ),
-                -xp.divide(
-                    1.0,
-                    xp.sqrt(
-                        xp.add(
-                            xp.square(grid_radii.array),
-                            (4.0 * self.core_radius_1**2.0) / axis_ratio_factor,
-                        )
-                    ),
-                ),
+            radial.chameleon(
+                radii=grid_radii.array,
+                core_radius_0=self.core_radius_0,
+                core_radius_1=self.core_radius_1,
+                axis_ratio=self.axis_ratio(xp),
+                xp=xp,
             ),
         )
 
@@ -121,40 +107,12 @@ class Chameleon(LightProfile):
         )
 
 
-class ChameleonSph(Chameleon):
-    def __init__(
-        self,
-        centre: Tuple[float, float] = (0.0, 0.0),
-        intensity: float = 0.1,
-        core_radius_0: float = 0.01,
-        core_radius_1: float = 0.05,
-    ):
-        """
-        The spherical Chameleon light profile.
+class ChameleonSph(Chameleon, fixed={"ell_comps": (0.0, 0.0)}):
+    """
+    The spherical Chameleon light profile.
 
-        This light profile closely approximes the Elliptical Sersic light profile, by representing it as two cored
-        elliptical isothermal profiles. This is convenient for lensing calculations, because the deflection angles of
-        an isothermal profile can be evaluated analyticially efficiently.
+    This light profile closely approximes the Elliptical Sersic light profile, by representing it as two cored
+    elliptical isothermal profiles. This is convenient for lensing calculations, because the deflection angles of
+    an isothermal profile can be evaluated analyticially efficiently.
+    """
 
-        Parameters
-        ----------
-        centre
-            The (y,x) arc-second coordinates of the profile centre.
-        ell_comps
-            The first and second ellipticity components of the elliptical coordinate system.
-        intensity
-            Overall intensity normalisation of the light profile (units are dimensionless and derived from the data
-            the light profile's image is compared too, which is expected to be electrons per second).
-        core_radius_0
-            The core size of the first elliptical cored Isothermal profile.
-        core_radius_1
-            The core size of the second elliptical cored Isothermal profile.
-        """
-
-        super().__init__(
-            centre=centre,
-            ell_comps=(0.0, 0.0),
-            intensity=intensity,
-            core_radius_0=core_radius_0,
-            core_radius_1=core_radius_1,
-        )

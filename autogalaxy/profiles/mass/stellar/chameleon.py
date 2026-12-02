@@ -7,6 +7,7 @@ from autogalaxy.profiles.mass.abstract.abstract import MassProfile
 from autogalaxy.profiles.mass.stellar.abstract import StellarProfile
 
 from autogalaxy.profiles.mass.total.isothermal import psi_from
+from autogalaxy.profiles import radial
 
 
 class Chameleon(MassProfile, StellarProfile):
@@ -242,29 +243,14 @@ class Chameleon(MassProfile, StellarProfile):
             The radial distance from the centre of the profile. for each coordinate on the grid.
         """
 
-        axis_ratio_factor = (1.0 + self.axis_ratio(xp)) ** 2.0
-
         return xp.multiply(
             self.intensity / (1 + self.axis_ratio(xp)),
-            xp.add(
-                xp.divide(
-                    1.0,
-                    xp.sqrt(
-                        xp.add(
-                            xp.square(grid_radii.array),
-                            (4.0 * self.core_radius_0**2.0) / axis_ratio_factor,
-                        )
-                    ),
-                ),
-                -xp.divide(
-                    1.0,
-                    xp.sqrt(
-                        xp.add(
-                            xp.square(grid_radii.array),
-                            (4.0 * self.core_radius_1**2.0) / axis_ratio_factor,
-                        )
-                    ),
-                ),
+            radial.chameleon(
+                radii=grid_radii.array,
+                core_radius_0=self.core_radius_0,
+                core_radius_1=self.core_radius_1,
+                axis_ratio=self.axis_ratio(xp),
+                xp=xp,
             ),
         )
 
@@ -273,7 +259,7 @@ class Chameleon(MassProfile, StellarProfile):
         return xp.where(axis_ratio < 0.99999, axis_ratio, 0.99999)
 
 
-class ChameleonSph(Chameleon):
+class ChameleonSph(Chameleon, fixed={"ell_comps": (0.0, 0.0)}):
     r"""
     Spherical Chameleon stellar mass profile.
 
@@ -292,35 +278,3 @@ class ChameleonSph(Chameleon):
     - Dutton, Brewer, Marshall et al. 2011, MNRAS, 417, 1621
     """
 
-    def __init__(
-        self,
-        centre: Tuple[float, float] = (0.0, 0.0),
-        intensity: float = 0.1,
-        core_radius_0: float = 0.01,
-        core_radius_1: float = 0.02,
-        mass_to_light_ratio: float = 1.0,
-    ):
-        r"""
-        Parameters
-        ----------
-        centre
-            The (y,x) arc-second coordinates of the profile centre.
-        intensity
-            Overall intensity normalisation :math:`I` (electrons per second).
-        core_radius_0
-            Core radius :math:`s_0` of the first cored isothermal component (arcseconds).
-        core_radius_1
-            Core radius :math:`s_1` of the second cored isothermal component (arcseconds),
-            which is subtracted from the first.
-        mass_to_light_ratio
-            The mass-to-light ratio :math:`\Upsilon` in solar units.
-        """
-
-        super().__init__(
-            centre=centre,
-            ell_comps=(0.0, 0.0),
-            intensity=intensity,
-            core_radius_0=core_radius_0,
-            core_radius_1=core_radius_1,
-            mass_to_light_ratio=mass_to_light_ratio,
-        )

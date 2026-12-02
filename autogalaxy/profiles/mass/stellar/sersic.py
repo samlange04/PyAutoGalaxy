@@ -9,10 +9,12 @@ import autoarray as aa
 from autogalaxy.profiles.mass.abstract.abstract import MassProfile
 
 from autogalaxy.profiles.mass.abstract.cse import (
+    CSESpec,
     MassProfileCSE,
 )
 from autogalaxy.profiles.mass.stellar.abstract import StellarProfile
 from autogalaxy.profiles import validate
+from autogalaxy.profiles import radial
 
 
 def cse_settings_from(
@@ -150,33 +152,27 @@ class AbstractSersic(MassProfile, MassProfileCSE, StellarProfile):
         """
         super(AbstractSersic, self).__init__(centre=centre, ell_comps=ell_comps)
         super(MassProfile, self).__init__(centre=centre, ell_comps=ell_comps)
-        super(MassProfileCSE, self).__init__()
         self.mass_to_light_ratio = mass_to_light_ratio
         self.intensity = intensity
         self.effective_radius = effective_radius
         validate.validate_sersic_index(sersic_index=sersic_index)
         self.sersic_index = sersic_index
 
+    def convergence_amplitude(self):
+        r"""
+        The amplitude multiplying the unit Sersic function in this profile's convergence,
+        :math:`\Upsilon I_e` (the mass-to-light ratio times the intensity).
+
+        A stellar profile with another normalisation (for example one set by an aperture
+        mass) overrides this method; the CSE decomposition of the convergence reads it.
+        `convergence_func` applies the same amplitude as `mass_to_light_ratio` times
+        `image_2d_via_radii_from` (that is, times `intensity`), keeping the order of its
+        multiplications, so an override must be consistent with `intensity` there too.
+        """
+        return self.mass_to_light_ratio * self.intensity
+
     def deflections_yx_2d_from(self, grid: aa.type.Grid2DLike, xp=np, **kwargs):
         return self.deflections_2d_via_cse_from(grid=grid, xp=xp, **kwargs)
-
-    @aa.decorators.to_vector_yx
-    @aa.decorators.transform(rotate_back=True)
-    def deflections_2d_via_cse_from(self, grid: aa.type.Grid2DLike, xp=np, **kwargs):
-        """
-        Calculate the projected 2D deflection angles from a grid of (y,x) arc second coordinates, by computing and
-        summing the convergence of each individual cse used to decompose the mass profile.
-
-        The cored steep elliptical (cse) decomposition of a the elliptical NFW mass
-        profile (e.g. `decompose_convergence_via_cse`) is using equation (12) of
-        Oguri 2021 (https://arxiv.org/abs/2106.11464).
-
-        Parameters
-        ----------
-        grid
-            The grid of (y,x) arc-second coordinates the convergence is computed on.
-        """
-        return self._deflections_2d_via_cse_from(grid=grid, xp=xp, **kwargs)
 
     @aa.over_sample
     @aa.decorators.to_array
@@ -194,29 +190,10 @@ class AbstractSersic(MassProfile, MassProfileCSE, StellarProfile):
             self.eccentric_radii_grid_from(grid=grid, xp=xp, **kwargs), xp=xp
         )
 
-    @aa.over_sample
-    @aa.decorators.to_array
-    @aa.decorators.transform
-    def convergence_2d_via_cse_from(self, grid: aa.type.Grid2DLike, xp=np, **kwargs):
-        """
-        Calculate the projected 2D convergence from a grid of (y,x) arc second coordinates, by computing and summing
-        the convergence of each individual cse used to decompose the mass profile.
-
-        The cored steep elliptical (cse) decomposition of a the elliptical NFW mass
-        profile (e.g. `decompose_convergence_via_cse`) is using equation (12) of
-        Oguri 2021 (https://arxiv.org/abs/2106.11464).
-
-        Parameters
-        ----------
-        grid
-            The grid of (y,x) arc-second coordinates the convergence is computed on.
-        """
-
-        elliptical_radii = self.elliptical_radii_grid_from(grid=grid, xp=xp, **kwargs)
-
-        return self._convergence_2d_via_cse_from(grid_radii=elliptical_radii)
-
     def convergence_func(self, grid_radius: float, xp=np) -> float:
+        # Mass-to-light ratio times (intensity times the Sersic function): the same amplitude as
+        # `convergence_amplitude`, multiplied in this order so its values do not change in the last bits
+        # (declare-once refactor, decision D1, 2026-11-30).
         return self.mass_to_light_ratio * self.image_2d_via_radii_from(
             grid_radius, xp=xp
         )
@@ -225,16 +202,25 @@ class AbstractSersic(MassProfile, MassProfileCSE, StellarProfile):
     @aa.decorators.to_array
     @aa.decorators.transform
     def potential_2d_from(self, grid: aa.type.Grid2DLike, xp=np, **kwargs):
-        from autogalaxy.profiles.mass.abstract.mge import MGEDecomposer
+        return self._potential_2d_via_mge_from(grid=grid, xp=xp)
 
-        radii_min = self.effective_radius / 100.0
-        radii_max = self.effective_radius * 20.0
-        sigmas = xp.exp(xp.linspace(xp.log(radii_min), xp.log(radii_max), 30))
-        mge_decomp = MGEDecomposer(mass_profile=self)
-        return mge_decomp.potential_2d_via_mge_from(
-            grid=grid, xp=xp, sigma_log_list=sigmas,
-            ellipticity_convention="circularised", three_D=False,
-        )
+    def mge_spec(self, quantity: str, xp=np):
+        """
+        The potential is computed via an MGE of the projected convergence, with 30
+        Gaussians from `effective_radius / 100` to `20 * effective_radius`.
+        """
+        from autogalaxy.profiles.mass.abstract.mge import MGESpec
+
+        if quantity == "potential":
+            return MGESpec(
+                radii_min=self.effective_radius / 100.0,
+                radii_max=self.effective_radius * 20.0,
+                total_gaussians=30,
+                ellipticity_convention="circularised",
+                three_D=False,
+            )
+
+        return super().mge_spec(quantity=quantity, xp=xp)
 
     def image_2d_via_radii_from(self, radius: np.ndarray, xp=np):
         """
@@ -245,42 +231,20 @@ class AbstractSersic(MassProfile, MassProfileCSE, StellarProfile):
             radius
                 The distance from the centre of the profile.
         """
-        return self.intensity * xp.exp(
-            -self.sersic_constant
-            * (
-                ((radius / self.effective_radius) ** (1.0 / self.sersic_index))
-                - 1
-            )
+        return self.intensity * radial.sersic(
+            radii=radius,
+            effective_radius=self.effective_radius,
+            sersic_index=self.sersic_index,
+            sersic_constant=self.sersic_constant,
+            xp=xp,
         )
 
-    def decompose_convergence_via_cse(
-        self, grid_radii: np.ndarray, xp=np
-    ) -> Tuple[List, List]:
+    def cse_spec(self, grid_radii: np.ndarray, xp=np) -> CSESpec:
         """
-        Decompose the convergence of the Sersic profile into cored steep elliptical (cse) profiles.
-
-        This decomposition uses the standard 2d profile of a Sersic mass profile.
-
-        Parameters
-        ----------
-        func
-            The function representing the profile that is decomposed into CSEs.
-        radii_min:
-            The minimum radius to fit
-        radii_max:
-            The maximum radius to fit
-        total_cses
-            The number of CSEs used to approximate the input func.
-        sample_points: int (should be larger than 'total_cses')
-            The number of data points to fit
-
-        Returns
-        -------
-        Tuple[List, List]
-            A list of amplitudes and core radii of every cored steep elliptical (cse) the mass profile is decomposed
-            into.
+        The convergence is decomposed into CSEs fitted to the Sersic function of the
+        axis-ratio-scaled effective radius, over the range and with the numbers of CSEs and
+        sample points that `cse_settings_from` gives for this Sersic index.
         """
-
         upper_dex, lower_dex, total_cses, sample_points = cse_settings_from(
             effective_radius=self.effective_radius,
             sersic_index=self.sersic_index,
@@ -296,25 +260,20 @@ class AbstractSersic(MassProfile, MassProfileCSE, StellarProfile):
         radii_max = scaled_effective_radius * 10.0**upper_dex
 
         def sersic_2d(r):
-            return (
-                self.mass_to_light_ratio
-                * self.intensity
-                * xp.exp(
-                    -self.sersic_constant
-                    * (
-                        ((r / scaled_effective_radius) ** (1.0 / self.sersic_index))
-                        - 1.0
-                    )
-                )
+            return self.convergence_amplitude() * radial.sersic(
+                radii=r,
+                effective_radius=scaled_effective_radius,
+                sersic_index=self.sersic_index,
+                sersic_constant=self.sersic_constant,
+                xp=xp,
             )
 
-        return self._decompose_convergence_via_cse_from(
+        return CSESpec(
             func=sersic_2d,
             radii_min=radii_min,
             radii_max=radii_max,
             total_cses=total_cses,
             sample_points=sample_points,
-            xp=xp,
         )
 
     @property
@@ -322,14 +281,7 @@ class AbstractSersic(MassProfile, MassProfileCSE, StellarProfile):
         """A parameter derived from Sersic index which ensures that effective radius contains 50% of the profile's
         total integrated light.
         """
-        return (
-            (2 * self.sersic_index)
-            - (1.0 / 3.0)
-            + (4.0 / (405.0 * self.sersic_index))
-            + (46.0 / (25515.0 * self.sersic_index**2))
-            + (131.0 / (1148175.0 * self.sersic_index**3))
-            - (2194697.0 / (30690717750.0 * self.sersic_index**4))
-        )
+        return radial.sersic_constant(self.sersic_index)
 
     @property
     def ellipticity_rescale(self):
@@ -374,7 +326,7 @@ class Sersic(AbstractSersic, MassProfileCSE):
     pass
 
 
-class SersicSph(Sersic):
+class SersicSph(Sersic, fixed={"ell_comps": (0.0, 0.0)}):
     r"""
     Spherical Sérsic stellar mass profile.
 
@@ -392,35 +344,3 @@ class SersicSph(Sersic):
     - Sérsic 1963, Boletin de la Asociacion Argentina de Astronomia, 6, 41
     """
 
-    def __init__(
-        self,
-        centre: Tuple[float, float] = (0.0, 0.0),
-        intensity: float = 0.1,
-        effective_radius: float = 0.6,
-        sersic_index: float = 0.6,
-        mass_to_light_ratio: float = 1.0,
-    ):
-        r"""
-        Parameters
-        ----------
-        centre
-            The (y,x) arc-second coordinates of the profile centre.
-        intensity
-            Overall intensity normalisation :math:`I_e` at the effective radius
-            (electrons per second).
-        effective_radius
-            The effective (half-light) radius :math:`R_e` in arcseconds.
-        sersic_index
-            The Sérsic index :math:`n` controlling profile concentration
-            (lower -> less concentrated, higher -> more concentrated).
-        mass_to_light_ratio
-            The mass-to-light ratio :math:`\Upsilon` in solar units.
-        """
-        super().__init__(
-            centre=centre,
-            ell_comps=(0.0, 0.0),
-            intensity=intensity,
-            effective_radius=effective_radius,
-            sersic_index=sersic_index,
-            mass_to_light_ratio=mass_to_light_ratio,
-        )

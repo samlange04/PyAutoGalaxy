@@ -3,10 +3,41 @@ import numpy as np
 from typing import Tuple
 
 from autogalaxy.profiles.mass.dark.abstract import AbstractgNFW
-from autogalaxy.profiles.mass.abstract.mge import MGEDecomposer
 
 import autoarray as aa
 from autogalaxy.profiles import validate
+
+
+def _F_and_dev_F_small_from(theta, radius, is_small, xp=np):
+    r"""
+    ``F_func_from`` and ``dev_F_func_from`` for ``0 < theta < radius / 2``, in a form free of
+    cancellation (PyAutoGalaxy#769).
+
+    With :math:`R` = ``radius``, :math:`S = \sqrt{R^2 - \theta^2}`,
+    :math:`A = {\rm arccosh}(R / \theta) = \ln((R + S) / \theta)` (so that
+    :math:`{\rm arctanh}\sqrt{(R - \theta) / (R + \theta)} = A / 2`) and
+    :math:`d = R - S = \theta^2 / (R + S)`, the inner closed forms are exactly
+
+    .. math::
+
+        F = R \left[ -R \ln\left(1 - \frac{d}{2R}\right) + d A \right], \qquad
+        \frac{\partial F}{\partial R} = 2 \left[ -R \ln\left(1 - \frac{d}{2R}\right)
+        - \frac{d^2 A}{2 S} \right],
+
+    in which every term is :math:`O(\theta^2)` or :math:`O(\theta^2 \ln\theta)` and nothing
+    cancels. Points outside ``is_small`` are evaluated at ``theta = radius / 4`` (inside the
+    domain) and must be discarded by the caller, so the JAX gradient is finite everywhere.
+    """
+    theta_small = xp.where(is_small, theta, 0.25 * radius)
+    S = xp.sqrt((radius - theta_small) * (radius + theta_small))
+    d = theta_small**2 / (radius + S)
+    A = xp.log((radius + S) / theta_small)
+    log_term = -radius * xp.log1p(-d / (2.0 * radius))
+
+    F_small = radius * (log_term + d * A)
+    dev_F_small = 2.0 * (log_term - d**2 * A / (2.0 * S))
+
+    return F_small, dev_F_small
 
 
 def F_func_from(theta, radius, xp=np):
@@ -19,12 +50,20 @@ def F_func_from(theta, radius, xp=np):
     a safe value first), and ``theta == radius`` uses their common limit. Evaluating a branch
     outside its domain gives NaN there, and although ``where`` discards that value, its NaN
     gradient still reaches JAX's ``grad``.
+
+    For ``0 < theta < radius / 2`` the inner closed form, which subtracts two terms of size
+    ``radius**2 ln(2 radius / theta)`` to leave ``O(theta**2 ln theta)``, is replaced by the
+    exact rearrangement of ``_F_and_dev_F_small_from``. ``F`` tends to 0 as ``theta -> 0`` and is
+    exactly 0 at ``theta = 0``.
     """
-    is_inner = (theta > 0) & (theta < radius)
+    is_small = (theta > 0) & (theta < 0.5 * radius)
+    is_inner = (theta >= 0.5 * radius) & (theta < radius)
     is_edge = theta == radius
     is_outer = theta > radius
 
-    theta_inner = xp.where(is_inner, theta, 0.5 * radius)
+    F_small, _ = _F_and_dev_F_small_from(theta, radius, is_small, xp=xp)
+
+    theta_inner = xp.where(is_inner, theta, 0.75 * radius)
     theta_outer = xp.where(is_outer, theta, 2.0 * radius)
     theta_edge = xp.where(is_edge, theta, radius)
 
@@ -45,7 +84,7 @@ def F_func_from(theta, radius, xp=np):
     F = xp.where(is_edge, F_edge, F)
     F = xp.where(is_outer, F_outer, F)
 
-    return 2 * radius * F
+    return xp.where(is_small, F_small, 2 * radius * F)
 
 
 def dev_F_func_from(theta, radius, xp=np):
@@ -53,13 +92,17 @@ def dev_F_func_from(theta, radius, xp=np):
     The derivative of ``F_func_from`` with respect to ``radius``, for ``theta > 0``.
 
     Each closed form is evaluated on a ``theta`` inside its own domain, as in ``F_func_from``,
-    so that its JAX gradient is finite everywhere.
+    so that its JAX gradient is finite everywhere. Below ``radius / 2`` it uses the
+    cancellation-free form of ``_F_and_dev_F_small_from``, and it is exactly 0 at ``theta = 0``.
     """
-    is_inner = (theta > 0) & (theta < radius)
+    is_small = (theta > 0) & (theta < 0.5 * radius)
+    is_inner = (theta >= 0.5 * radius) & (theta < radius)
     is_edge = theta == radius
     is_outer = theta > radius
 
-    theta_inner = xp.where(is_inner, theta, 0.5 * radius)
+    _, dev_F_small = _F_and_dev_F_small_from(theta, radius, is_small, xp=xp)
+
+    theta_inner = xp.where(is_inner, theta, 0.75 * radius)
     theta_outer = xp.where(is_outer, theta, 2.0 * radius)
 
     dev_F_inner = radius * xp.log(2 * radius / theta_inner) - (
@@ -83,7 +126,7 @@ def dev_F_func_from(theta, radius, xp=np):
     dev_F = xp.where(is_edge, dev_F_edge, dev_F)
     dev_F = xp.where(is_outer, dev_F_outer, dev_F)
 
-    return 2 * dev_F
+    return xp.where(is_small, dev_F_small, 2 * dev_F)
 
 
 class cNFW(AbstractgNFW):
@@ -144,22 +187,20 @@ class cNFW(AbstractgNFW):
     def deflections_yx_2d_from(self, grid: aa.type.Grid2DLike, xp=np, **kwargs):
         return self.deflections_2d_via_mge_from(grid=grid, xp=xp, **kwargs)
 
-    def deflections_2d_via_mge_from(self, grid: aa.type.Grid2DLike, xp=np, **kwargs):
-        radii_min = self.scale_radius / 1000.0
-        radii_max = self.scale_radius * 200.0
-        log_sigmas = xp.linspace(xp.log(radii_min), xp.log(radii_max), 20)
-        sigmas = xp.exp(log_sigmas)
+    def mge_spec(self, quantity: str, xp=np):
+        """
+        Every quantity is computed via an MGE of the 3D density, with 20 Gaussians from
+        `scale_radius / 1000` to `200 * scale_radius`.
+        """
+        from autogalaxy.profiles.mass.abstract.mge import MGESpec
 
-        mge_decomp = MGEDecomposer(mass_profile=self)
-
-        deflections_via_mge = mge_decomp.deflections_2d_via_mge_from(
-            grid=grid,
-            xp=xp,
-            sigma_log_list=sigmas,
+        return MGESpec(
+            radii_min=self.scale_radius / 1000.0,
+            radii_max=self.scale_radius * 200.0,
+            total_gaussians=20,
             ellipticity_convention="major",
             three_D=True,
         )
-        return deflections_via_mge
 
     def density_3d_func(self, r, xp=np):
 
@@ -200,15 +241,12 @@ class cNFW(AbstractgNFW):
         # array return would warn (and eventually error) on the array->scalar conversion.
         scalar_input = xp.ndim(radii) == 0
         radii = xp.atleast_1d(radii)
-        radii_min = self.scale_radius / 1000.0
-        radii_max = self.scale_radius * 200.0
-        sigmas = xp.exp(xp.linspace(xp.log(radii_min), xp.log(radii_max), 20))
-        mge_decomp = MGEDecomposer(mass_profile=self)
-        convergence = mge_decomp._convergence_2d_via_mge_from(
+        spec = self.mge_spec("convergence", xp=xp)
+        convergence = self._mge_decomposer()._convergence_2d_via_mge_from(
             grid_radii=radii,
             xp=xp,
-            sigma_log_list=sigmas,
-            three_D=True,
+            sigma_log_list=spec.sigmas_from(xp=xp),
+            three_D=spec.three_D,
             sigmas_factor=1.0,
         )
         return convergence[0] if scalar_input else convergence
@@ -217,36 +255,16 @@ class cNFW(AbstractgNFW):
     @aa.decorators.to_array
     @aa.decorators.transform
     def convergence_2d_from(self, grid: aa.type.Grid2DLike, xp=np, **kwargs):
-        radii_min = self.scale_radius / 1000.0
-        radii_max = self.scale_radius * 200.0
-        sigmas = xp.exp(xp.linspace(xp.log(radii_min), xp.log(radii_max), 20))
-        mge_decomp = MGEDecomposer(mass_profile=self)
-        return mge_decomp.convergence_2d_via_mge_from(
-            grid=grid,
-            xp=xp,
-            sigma_log_list=sigmas,
-            ellipticity_convention="major",
-            three_D=True,
-        )
+        return self._convergence_2d_via_mge_from(grid=grid, xp=xp)
 
     @aa.over_sample
     @aa.decorators.to_array
     @aa.decorators.transform
     def potential_2d_from(self, grid: aa.type.Grid2DLike, xp=np, **kwargs):
-        radii_min = self.scale_radius / 1000.0
-        radii_max = self.scale_radius * 200.0
-        sigmas = xp.exp(xp.linspace(xp.log(radii_min), xp.log(radii_max), 20))
-        mge_decomp = MGEDecomposer(mass_profile=self)
-        return mge_decomp.potential_2d_via_mge_from(
-            grid=grid,
-            xp=xp,
-            sigma_log_list=sigmas,
-            ellipticity_convention="major",
-            three_D=True,
-        )
+        return self._potential_2d_via_mge_from(grid=grid, xp=xp)
 
 
-class cNFWSph(cNFW):
+class cNFWSph(cNFW, fixed={"ell_comps": (0.0, 0.0)}):
     r"""
     Spherical cored NFW (cNFW) dark matter halo profile.
 
@@ -262,34 +280,6 @@ class cNFWSph(cNFW):
     ----------
     - Read, Agertz & Collins 2016, MNRAS, 459, 2573
     """
-
-    def __init__(
-        self,
-        centre: Tuple[float, float] = (0.0, 0.0),
-        kappa_s: float = 0.05,
-        scale_radius: float = 1.0,
-        core_radius: float = 0.01,
-    ):
-        r"""
-        Parameters
-        ----------
-        centre
-            The (y,x) arc-second coordinates of the profile centre.
-        kappa_s
-            The overall normalization of the dark matter halo
-            (:math:`\kappa_s = \rho_0 D_d r_s / \Sigma_{\rm crit}`).
-        scale_radius
-            The cored NFW scale radius :math:`r_s`, as an angle on the sky in arcseconds.
-        core_radius
-            The cored NFW core radius :math:`r_c`, as an angle on the sky in arcseconds.
-        """
-
-        super().__init__(centre=centre, ell_comps=(0.0, 0.0))
-
-        self.kappa_s = kappa_s
-        validate.validate_scale_radius(scale_radius=scale_radius)
-        self.scale_radius = scale_radius
-        self.core_radius = core_radius
 
     @aa.decorators.to_vector_yx
     @aa.decorators.transform
@@ -311,28 +301,18 @@ class cNFWSph(cNFW):
         xp
             The numerical backend to use, either `numpy` or `jax.numpy`.
         """
-        theta = self.radial_grid_from(grid=grid, xp=xp, **kwargs).array
-        theta = xp.maximum(theta, 1e-8)
+        theta, _ = self._safe_radial_grid_from(grid=grid, xp=xp)
 
-        factor = 4.0 * self.kappa_s * self.scale_radius**2
-
-        deflection_r = (
-            factor
-            * (
-                self.F_func(theta, self.scale_radius, xp=xp)
-                - self.F_func(theta, self.core_radius, xp=xp)
-                - (self.scale_radius - self.core_radius)
-                * self.dev_F_func(theta, self.scale_radius, xp=xp)
-            )
-            / (theta * (self.scale_radius - self.core_radius) ** 2)
+        # deflection = grid * alpha(r) / r. The profile is cored, so alpha(r) / r has a finite
+        # limit (the mean convergence at the centre), used at r = 0: the deflection is 0 there
+        # and its JAX gradient is that limit.
+        deflection_over_radius = self.deflection_over_radius_from(
+            theta,
+            (self.kappa_s, self.scale_radius, self.core_radius),
+            xp,
         )
 
-        return self._cartesian_grid_via_radial_from(
-            grid=grid,
-            radius=deflection_r,
-            xp=xp,
-            **kwargs,
-        )
+        return xp.multiply(deflection_over_radius[:, None], grid.array)
 
     def F_func(self, theta, radius, xp=np):
         return F_func_from(theta, radius, xp=xp)
@@ -345,49 +325,42 @@ class cNFWSph(cNFW):
     vmapped_padding_params = (0.0, 1.0, 0.1)
 
     @staticmethod
-    def radial_deflection_from(r, params, xp):
+    def deflection_over_radius_from(r, params, xp):
+        r"""
+        The radial deflection of the spherical cNFW divided by the radius, :math:`\alpha(r) / r`.
+
+        The bracket below is :math:`O(r^2)` at small radius and is evaluated without cancellation
+        (``F_func_from``, ``dev_F_func_from``), so :math:`\alpha(r)` goes continuously to 0 like
+        :math:`r` (there is no clamp on the radius). At :math:`r = 0` exactly its limit,
+
+        .. math::
+
+            \frac{4 \kappa_s r_s^2}{(r_s - r_c)^2} \left[ \frac{1}{2} \ln\frac{r_s}{r_c}
+            - \frac{r_s - r_c}{2 r_s} \right],
+
+        the mean convergence at the centre, is returned through a double-``where``, so the value
+        and its JAX gradient are finite there.
+        """
         kappa_s, scale_radius, core_radius = params[0], params[1], params[2]
-        theta = xp.maximum(r, 1e-8)
-        factor = 4.0 * kappa_s * scale_radius**2
-        return (
-            factor
-            * (
-                F_func_from(theta, scale_radius, xp=xp)
-                - F_func_from(theta, core_radius, xp=xp)
-                - (scale_radius - core_radius)
-                * dev_F_func_from(theta, scale_radius, xp=xp)
-            )
-            / (theta * (scale_radius - core_radius) ** 2)
+        is_positive = r > 0.0
+        theta_safe = xp.where(is_positive, r, 1.0)
+        factor = 4.0 * kappa_s * scale_radius**2 / (scale_radius - core_radius) ** 2
+        bracket = (
+            F_func_from(r, scale_radius, xp=xp)
+            - F_func_from(r, core_radius, xp=xp)
+            - (scale_radius - core_radius) * dev_F_func_from(r, scale_radius, xp=xp)
         )
+        limit_at_centre = factor * (
+            0.5 * xp.log(scale_radius / core_radius)
+            - (scale_radius - core_radius) / (2.0 * scale_radius)
+        )
+        return xp.where(is_positive, factor * bracket / theta_safe**2, limit_at_centre)
 
-    @aa.over_sample
-    @aa.decorators.to_array
-    @aa.decorators.transform
-    def convergence_2d_from(self, grid: aa.type.Grid2DLike, xp=np, **kwargs):
-        radii_min = self.scale_radius / 1000.0
-        radii_max = self.scale_radius * 200.0
-        sigmas = xp.exp(xp.linspace(xp.log(radii_min), xp.log(radii_max), 20))
-        mge_decomp = MGEDecomposer(mass_profile=self)
-        return mge_decomp.convergence_2d_via_mge_from(
-            grid=grid,
-            xp=xp,
-            sigma_log_list=sigmas,
-            ellipticity_convention="major",
-            three_D=True,
-        )
+    @staticmethod
+    def radial_deflection_from(r, params, xp):
+        """
+        The radial deflection of the spherical cNFW at radius ``r``: continuous to 0 at the
+        centre and exactly 0 at ``r = 0``, with a finite JAX gradient there.
+        """
+        return r * cNFWSph.deflection_over_radius_from(r, params, xp)
 
-    @aa.over_sample
-    @aa.decorators.to_array
-    @aa.decorators.transform
-    def potential_2d_from(self, grid: aa.type.Grid2DLike, xp=np, **kwargs):
-        radii_min = self.scale_radius / 1000.0
-        radii_max = self.scale_radius * 200.0
-        sigmas = xp.exp(xp.linspace(xp.log(radii_min), xp.log(radii_max), 20))
-        mge_decomp = MGEDecomposer(mass_profile=self)
-        return mge_decomp.potential_2d_via_mge_from(
-            grid=grid,
-            xp=xp,
-            sigma_log_list=sigmas,
-            ellipticity_convention="major",
-            three_D=True,
-        )

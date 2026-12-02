@@ -4,8 +4,10 @@ from typing import List, Tuple
 import autoarray as aa
 
 from autogalaxy.profiles.mass.stellar.sersic import AbstractSersic
+from autogalaxy.profiles import radial
 
 from autogalaxy.profiles.mass.stellar.sersic import cse_settings_from
+from autogalaxy.profiles.mass.abstract.cse import CSESpec
 
 
 class SersicGradient(AbstractSersic):
@@ -91,12 +93,14 @@ class SersicGradient(AbstractSersic):
 
         def sersic_gradient_2D(r):
             return (
-                self.mass_to_light_ratio
-                * self.intensity
+                self.convergence_amplitude()
                 * ((r / self.effective_radius) ** -self.mass_to_light_gradient)
-                * np.exp(
-                    -self.sersic_constant
-                    * (((r / self.effective_radius) ** (1.0 / self.sersic_index)) - 1.0)
+                * radial.sersic(
+                    radii=r,
+                    effective_radius=self.effective_radius,
+                    sersic_index=self.sersic_index,
+                    sersic_constant=self.sersic_constant,
+                    xp=np,
                 )
             )
 
@@ -104,34 +108,12 @@ class SersicGradient(AbstractSersic):
             func=sersic_gradient_2D, radii_min=radii_min, radii_max=radii_max
         )
 
-    def decompose_convergence_via_cse(
-        self, grid_radii: np.ndarray, xp=np
-    ) -> Tuple[List, List]:
+    def cse_spec(self, grid_radii: np.ndarray, xp=np) -> CSESpec:
         """
-        Decompose the convergence of the Sersic profile into singular isothermal elliptical (sie) profiles.
-
-        This decomposition uses the standard 2d profile of a Sersic mass profile.
-
-        Parameters
-        ----------
-        func
-            The function representing the profile that is decomposed into CSEs.
-        radii_min:
-            The minimum radius to fit
-        radii_max:
-            The maximum radius to fit
-        total_sies
-            The number of SIEs used to approximate the input func.
-        sample_points: int (should be larger than 'total_sies')
-            The number of data points to fit
-
-        Returns
-        -------
-        Tuple[List, List]
-            A list of amplitudes and core radii of every singular isothernal ellipsoids (sie) the mass profile is decomposed
-            into.
+        The convergence is decomposed into CSEs fitted to the Sersic function times the
+        power-law gradient of the mass-to-light ratio, with the settings `cse_settings_from`
+        gives for this Sersic index and gradient.
         """
-
         upper_dex, lower_dex, total_cses, sample_points = cse_settings_from(
             effective_radius=self.effective_radius,
             sersic_index=self.sersic_index,
@@ -148,64 +130,28 @@ class SersicGradient(AbstractSersic):
 
         def sersic_gradient_2D(r):
             return (
-                self.mass_to_light_ratio
-                * self.intensity
+                self.convergence_amplitude()
                 * ((r / scaled_effective_radius) ** -self.mass_to_light_gradient)
-                * xp.exp(
-                    -self.sersic_constant
-                    * (
-                        ((r / scaled_effective_radius) ** (1.0 / self.sersic_index))
-                        - 1.0
-                    )
+                * radial.sersic(
+                    radii=r,
+                    effective_radius=scaled_effective_radius,
+                    sersic_index=self.sersic_index,
+                    sersic_constant=self.sersic_constant,
+                    xp=xp,
                 )
             )
 
-        return self._decompose_convergence_via_cse_from(
+        return CSESpec(
             func=sersic_gradient_2D,
             radii_min=radii_min,
             radii_max=radii_max,
             total_cses=total_cses,
             sample_points=sample_points,
-            xp=xp,
         )
 
 
-class SersicGradientSph(SersicGradient):
-    def __init__(
-        self,
-        centre: Tuple[float, float] = (0.0, 0.0),
-        intensity: float = 0.1,
-        effective_radius: float = 0.6,
-        sersic_index: float = 0.6,
-        mass_to_light_ratio: float = 1.0,
-        mass_to_light_gradient: float = 0.0,
-    ):
-        """
-        Setup a Sersic mass and light profiles.
+class SersicGradientSph(SersicGradient, fixed={"ell_comps": (0.0, 0.0)}):
+    """
+    Setup a Sersic mass and light profiles.
+    """
 
-        Parameters
-        ----------
-        centre
-            The (y,x) arc-second coordinates of the profile centre.
-        intensity
-            Overall flux intensity normalisation in the light profiles (electrons per second).
-        effective_radius
-            The circular radius containing half the light of this profile.
-        sersic_index
-            Controls the concentration of the profile (lower -> less concentrated, higher -> more concentrated).
-        mass_to_light_ratio
-            The mass-to-light ratio of the light profile.
-        mass_to_light_gradient
-            The power-law slope of the mass-to-light ratio with radius, M/L proportional to
-            `(R / effective_radius) ** -mass_to_light_gradient`: positive values mean the mass-to-light ratio
-            falls outward.
-        """
-        super().__init__(
-            centre=centre,
-            ell_comps=(0.0, 0.0),
-            intensity=intensity,
-            effective_radius=effective_radius,
-            sersic_index=sersic_index,
-            mass_to_light_ratio=mass_to_light_ratio,
-            mass_to_light_gradient=mass_to_light_gradient,
-        )

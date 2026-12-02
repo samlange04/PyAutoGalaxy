@@ -1,6 +1,5 @@
 import math
 import numpy as np
-from typing import Tuple
 
 import autoarray as aa
 
@@ -85,7 +84,7 @@ def _omega_series_from(z: np.ndarray, slope: float, factor: float, n_terms: int)
     return z * polynomial
 
 
-class PowerLaw(PowerLawCore):
+class PowerLaw(PowerLawCore, fixed={"core_radius": 0.0}):
     r"""Elliptical power-law (EPL / PEMD) mass profile.
 
     The convergence of the elliptical power-law is:
@@ -117,36 +116,6 @@ class PowerLaw(PowerLawCore):
     Schneider, Ehlers & Falco (1992), *Gravitational Lenses*, Springer.
     """
 
-    def __init__(
-        self,
-        centre: Tuple[float, float] = (0.0, 0.0),
-        ell_comps: Tuple[float, float] = (0.0, 0.0),
-        einstein_radius: float = 1.0,
-        slope: float = 2.0,
-    ):
-        """
-        Represents an elliptical power-law density distribution.
-
-        Parameters
-        ----------
-        centre
-            The (y,x) arc-second coordinates of the profile centre.
-        ell_comps
-            The first and second ellipticity components of the elliptical coordinate system.
-        einstein_radius
-            The arc-second Einstein radius.
-        slope
-            The density slope of the power-law (lower value -> shallower profile, higher value -> steeper profile).
-        """
-
-        super().__init__(
-            centre=centre,
-            ell_comps=ell_comps,
-            einstein_radius=einstein_radius,
-            slope=slope,
-            core_radius=0.0,
-        )
-
     @aa.decorators.to_array
     def potential_2d_from(self, grid: aa.type.Grid2DLike, xp=np, **kwargs):
 
@@ -168,8 +137,11 @@ class PowerLaw(PowerLawCore):
         """
         Calculate the deflection angles on a grid of (y,x) arc-second coordinates.
 
-        For coordinates (0.0, 0.0) the analytic calculation of the deflection angle gives a NaN. Therefore,
-        coordinates at (0.0, 0.0) are shifted slightly to (1.0e-8, 1.0e-8).
+        The profile is singular at its centre (for slope >= 2 the deflection tends to a direction-dependent
+        limit or diverges). By convention the deflection at exactly the centre is 0, the symmetric average of
+        that limit (PyAutoGalaxy#769). The elliptical radius is formed on a safe input there and the result is
+        selected afterwards (a double-`where`), so value and JAX gradient are finite at the centre; everywhere
+        else it is evaluated without softening, so there is no false core.
 
         This code is an adaption of Tessore & Metcalf 2015:
         https://arxiv.org/abs/1507.01819
@@ -192,7 +164,12 @@ class PowerLaw(PowerLawCore):
         y = grid.array[:, 0]
         qx = axis_ratio * grid.array[:, 1]
 
-        R = xp.sqrt(qx**2 + y**2 + 1e-16)
+        # No softening under the square root (a 1e-16 there made a false core); R is 0 only at the
+        # centre, where it is replaced by 1 before the square root and the deflection is set to 0
+        # afterwards (a double-`where`).
+        R_squared = qx**2 + y**2
+        is_centre = R_squared == 0.0
+        R = xp.sqrt(xp.where(is_centre, 1.0, R_squared))
 
         if xp.__name__.startswith("jax"):
 
@@ -232,7 +209,9 @@ class PowerLaw(PowerLawCore):
 
         complex_angle = prefactor * zh
 
-        return xp.vstack((complex_angle.imag, complex_angle.real)).T
+        deflections = xp.vstack((complex_angle.imag, complex_angle.real)).T
+
+        return xp.where(is_centre[:, None], 0.0, deflections)
 
     def convergence_func(self, grid_radius: float, xp=np) -> float:
         return self.einstein_radius_rescaled(xp) * grid_radius.array ** (
@@ -305,7 +284,7 @@ class PowerLawIntermediate(PowerLaw):
         )
 
 
-class PowerLawSph(PowerLaw):
+class PowerLawSph(PowerLaw, fixed={"ell_comps": (0.0, 0.0)}):
     r"""Spherical power-law mass profile.
 
     The spherical limit of :class:`PowerLaw`.  The convergence is:
@@ -333,45 +312,33 @@ class PowerLawSph(PowerLaw):
     Tessore & Metcalf (2015), A&A, 580, A79.
     """
 
-    def __init__(
-        self,
-        centre: Tuple[float, float] = (0.0, 0.0),
-        einstein_radius: float = 1.0,
-        slope: float = 2.0,
-    ):
-        """
-        Represents a spherical power-law density distribution.
-
-        Parameters
-        ----------
-        centre
-            The (y,x) arc-second coordinates of the profile centre.
-        einstein_radius
-            The arc-second Einstein radius.
-        slope
-            The density slope of the power-law (lower value -> shallower profile, higher value -> steeper profile).
-        """
-
-        super().__init__(
-            centre=centre,
-            ell_comps=(0.0, 0.0),
-            einstein_radius=einstein_radius,
-            slope=slope,
-        )
-
     @aa.decorators.to_vector_yx
     @aa.decorators.transform
     def deflections_yx_2d_from(self, grid: aa.type.Grid2DLike, xp=np, **kwargs):
-        eta = self.radial_grid_from(grid=grid, xp=xp, **kwargs).array
+        r"""
+        Calculate the deflection angles on a grid of (y,x) arc-second coordinates.
+
+        The radial deflection is :math:`2 E r^{2 - \gamma} / (3 - \gamma)`, with :math:`E` the rescaled Einstein
+        radius. For :math:`\gamma \geq 2` the profile is singular at its centre, where the deflection tends to a
+        direction-dependent limit or diverges; by convention it is 0 at exactly the centre (the symmetric average
+        of that limit, PyAutoGalaxy#769). The radius is replaced by 1 at the centre before the power is taken and
+        the deflection is selected afterwards (a double-`where`), so value and JAX gradient are finite there.
+
+        Parameters
+        ----------
+        grid
+            The grid of (y,x) arc-second coordinates the deflection angles are computed on.
+        """
+        radius, radius_safe = self._safe_radial_grid_from(grid=grid, xp=xp)
+
         deflection_r = (
             2.0
             * self.einstein_radius_rescaled(xp)
-            * xp.divide(
-                xp.power(eta, (3.0 - self.slope)),
-                xp.multiply((3.0 - self.slope), eta),
-            )
+            * xp.power(radius_safe, 2.0 - self.slope)
+            / (3.0 - self.slope)
         )
+        deflection_r = xp.where(radius == 0.0, 0.0, deflection_r)
 
-        return self._cartesian_grid_via_radial_from(
-            grid=grid, radius=deflection_r, xp=xp
+        return self._cartesian_grid_via_radial_safe_from(
+            grid=grid, radius=deflection_r, radius_safe=radius_safe, xp=xp
         )

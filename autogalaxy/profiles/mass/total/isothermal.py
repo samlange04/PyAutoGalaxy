@@ -1,7 +1,5 @@
 import numpy as np
 
-from typing import Tuple
-
 import autoarray as aa
 
 from autogalaxy.profiles.mass.total.power_law import PowerLaw
@@ -10,7 +8,11 @@ from autogalaxy.profiles.mass.total.power_law import PowerLaw
 def psi_from(grid, axis_ratio, core_radius, xp=np):
     r"""
     Returns the $\Psi$ term in expressions for the calculation of the deflection of an elliptical isothermal mass
-    distribution. This is used in the `Isothermal` and `Chameleon` `MassProfile`'s.
+    distribution. This is used in the `Chameleon` `MassProfile`. It is evaluated without softening (a `1e-16` added
+    under the square root used to make a false core about 1e-8" wide when the core radius is 0); where it is exactly 0,
+    which happens only at the centre when the core radius is 0, it returns 1 instead, so the ratios y / Psi and
+    x / Psi formed by its callers (whose numerators are 0 there) are 0 with a finite JAX gradient
+    (PyAutoGalaxy#769).
 
     The expression for Psi is:
 
@@ -31,14 +33,18 @@ def psi_from(grid, axis_ratio, core_radius, xp=np):
         The value of the Psi term.
 
     """
-    return xp.sqrt(
-        (axis_ratio**2.0 * (grid.array[:, 1] ** 2.0 + core_radius**2.0))
+    psi_squared = (
+        axis_ratio**2.0 * (grid.array[:, 1] ** 2.0 + core_radius**2.0)
         + grid.array[:, 0] ** 2.0
-        + 1e-16
     )
+    # Double-`where`: Psi is 0 only at the centre of a profile with core radius 0, where the
+    # ratios y / Psi and x / Psi of its callers have vanishing numerators. Psi is replaced by 1
+    # there (before the square root, so the JAX gradient is finite too), which sets those ratios
+    # to 0; everywhere else it is exact, with no softening and so no false core.
+    return xp.sqrt(xp.where(psi_squared == 0.0, 1.0, psi_squared))
 
 
-class Isothermal(PowerLaw):
+class Isothermal(PowerLaw, fixed={"slope": 2.0}):
     r"""Singular isothermal ellipsoid (SIE) mass profile.
 
     The convergence of the SIE is:
@@ -67,33 +73,6 @@ class Isothermal(PowerLaw):
     Tessore & Metcalf (2015), A&A, 580, A79.
     """
 
-    def __init__(
-        self,
-        centre: Tuple[float, float] = (0.0, 0.0),
-        ell_comps: Tuple[float, float] = (0.0, 0.0),
-        einstein_radius: float = 1.0,
-    ):
-        """
-        Represents an elliptical isothermal density distribution, which is equivalent to the elliptical power-law
-        density distribution for the value slope = 2.0.
-
-        Parameters
-        ----------
-        centre
-            The (y,x) arc-second coordinates of the profile centre.
-        ell_comps
-            The first and second ellipticity components of the elliptical coordinate system.
-        einstein_radius
-            The arc-second Einstein radius.
-        """
-
-        super().__init__(
-            centre=centre,
-            ell_comps=ell_comps,
-            einstein_radius=einstein_radius,
-            slope=2.0,
-        )
-
     @aa.decorators.to_vector_yx
     @aa.decorators.transform(rotate_back=True)
     def deflections_yx_2d_from(self, grid: aa.type.Grid2DLike, xp=np, **kwargs):
@@ -105,6 +84,10 @@ class Isothermal(PowerLaw):
         :math:`t` as :math:`q \to 1`, but the closed form is 0/0 there, so near the circular limit they are
         evaluated as their Taylor series in :math:`s^2`. This makes the deflections, and their gradient with respect
         to the ellipticity components, correct all the way to :math:`q = 1`.
+
+        The profile is singular at its centre, where :math:`|\alpha|` tends to a direction-dependent limit. By
+        convention the deflection at exactly :math:`\Psi = 0` is 0 (the symmetric average of that limit), with a
+        finite JAX gradient; everywhere else :math:`\Psi` is evaluated without softening, so there is no false core.
 
         Parameters
         ----------
@@ -128,7 +111,15 @@ class Isothermal(PowerLaw):
             2.0 * self.einstein_radius_rescaled(xp) * axis_ratio / sqrt_one_minus_q2
         )
 
-        psi = psi_from(grid=grid, axis_ratio=axis_ratio, core_radius=0.0, xp=xp)
+        # Psi = sqrt(q^2 x^2 + y^2), with no softening: a softening under the square root makes a
+        # false core (a 1e-16 gave one ~1e-8" wide). Psi is 0 only at the centre, where the
+        # profile is singular and the deflection is 0 by convention (PyAutoGalaxy#769): the
+        # symmetric average of its direction-dependent limit. Psi is formed on a safe input there
+        # and the result is selected afterwards (a double-`where`), so value and JAX gradient are
+        # finite at the centre.
+        psi_squared = axis_ratio**2 * grid.array[:, 1] ** 2 + grid.array[:, 0] ** 2
+        is_centre = psi_squared == 0.0
+        psi = xp.sqrt(xp.where(is_centre, 1.0, psi_squared))
 
         deflection_y = xp.arctanh(
             xp.divide(xp.multiply(sqrt_one_minus_q2, grid.array[:, 0]), psi)
@@ -153,7 +144,9 @@ class Isothermal(PowerLaw):
             xp.vstack((series_y, series_x)).T,
         )
 
-        return xp.where(small, deflections_series, deflections)
+        deflections = xp.where(small, deflections_series, deflections)
+
+        return xp.where(is_centre[:, None], 0.0, deflections)
 
     @aa.decorators.to_vector_yx
     @aa.decorators.transform
@@ -224,7 +217,7 @@ class Isothermal(PowerLaw):
         return self.einstein_radius_rescaled(xp) / grid_radius.array
 
 
-class IsothermalSph(Isothermal):
+class IsothermalSph(Isothermal, fixed={"ell_comps": (0.0, 0.0)}):
     r"""Singular isothermal sphere (SIS) mass profile.
 
     The spherical limit of the SIE.  The convergence is:
@@ -248,24 +241,6 @@ class IsothermalSph(Isothermal):
     Kormann, Schneider & Bartelmann (1994), A&A, 284, 285.
     Tessore & Metcalf (2015), A&A, 580, A79.
     """
-
-    def __init__(
-        self, centre: Tuple[float, float] = (0.0, 0.0), einstein_radius: float = 1.0
-    ):
-        """
-        Represents a spherical isothermal density distribution, which is equivalent to the spherical power-law
-        density distribution for the value slope: float = 2.0
-
-        Parameters
-        ----------
-        centre
-            The (y,x) arc-second coordinates of the profile centre.
-        einstein_radius
-            The arc-second Einstein radius.
-        """
-        super().__init__(
-            centre=centre, ell_comps=(0.0, 0.0), einstein_radius=einstein_radius
-        )
 
     def axis_ratio(self, xp=np):
         return 1.0
@@ -291,14 +266,22 @@ class IsothermalSph(Isothermal):
         """
         Calculate the deflection angles on a grid of (y,x) arc-second coordinates.
 
+        The deflection has constant magnitude :math:`2 E` (the rescaled Einstein radius) and points away from the
+        centre, so its limit at the centre depends on direction. By convention it is 0 at exactly the centre (the
+        symmetric average of that limit, PyAutoGalaxy#769). The direction is formed as ``grid / r_safe`` and the
+        magnitude selected afterwards (a double-`where`), so value and JAX gradient are finite there.
+
         Parameters
         ----------
         grid
             The grid of (y,x) arc-second coordinates the deflection angles are computed on.
         """
-        return self._cartesian_grid_via_radial_from(
-            grid=grid,
-            xp=xp,
-            radius=xp.full(grid.shape[0], 2.0 * self.einstein_radius_rescaled(xp)),
-            **kwargs,
+        radius, radius_safe = self._safe_radial_grid_from(grid=grid, xp=xp)
+
+        deflection_r = xp.where(
+            radius == 0.0, 0.0, 2.0 * self.einstein_radius_rescaled(xp)
+        )
+
+        return self._cartesian_grid_via_radial_safe_from(
+            grid=grid, radius=deflection_r, radius_safe=radius_safe, xp=xp
         )

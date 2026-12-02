@@ -3,13 +3,15 @@ from typing import Tuple
 
 import autoarray as aa
 
+from autogalaxy import convert
 from autogalaxy.profiles.mass.dark.gnfw import gNFW
-from autogalaxy.profiles.mass.abstract.cse import MassProfileCSE
+from autogalaxy.profiles.mass.abstract.cse import CSESpec, MassProfileCSE
 
 from autogalaxy.profiles.mass.dark import nfw_hk24_util
+from autogalaxy.profiles.mass.dark.abstract import nfw_h_over_x_from
 
 
-class NFW(gNFW, MassProfileCSE):
+class NFW(gNFW, MassProfileCSE, fixed={"inner_slope": 1.0}):
     r"""
     Elliptical Navarro-Frenk-White (NFW) dark matter halo profile.
 
@@ -46,35 +48,16 @@ class NFW(gNFW, MassProfileCSE):
     - Heyrovský & Karamazov 2024 (arXiv:2407.xxxxx)
     """
 
-    def __init__(
-        self,
-        centre: Tuple[float, float] = (0.0, 0.0),
-        ell_comps: Tuple[float, float] = (0.0, 0.0),
-        kappa_s: float = 0.05,
-        scale_radius: float = 1.0,
-    ):
-        r"""
-        Parameters
-        ----------
-        centre
-            The (y,x) arc-second coordinates of the profile centre.
-        ell_comps
-            The first and second ellipticity components of the elliptical coordinate system.
-        kappa_s
-            The overall normalization of the dark matter halo
-            (:math:`\kappa_s = \rho_s r_s / \Sigma_{\rm crit}`).
-        scale_radius
-            The NFW scale radius :math:`r_s`, as an angle on the sky in arcseconds.
+    def _e_autolens(self, xp=np):
         """
-
-        super().__init__(
-            centre=centre,
-            ell_comps=ell_comps,
-            kappa_s=kappa_s,
-            inner_slope=1.0,
-            scale_radius=scale_radius,
+        The ellipticity magnitude sqrt(e1^2 + e2^2). `sqrt` has a NaN JAX gradient at
+        ell_comps = (0, 0), so traced components are nudged off the origin there
+        (`convert._nudge_off_origin`, PyAutoGalaxy#774); values are unchanged.
+        """
+        ell_comps_1 = convert._nudge_off_origin(
+            self.ell_comps[0], self.ell_comps[1], xp=xp
         )
-        super(MassProfileCSE, self).__init__()
+        return xp.sqrt(ell_comps_1**2 + self.ell_comps[0] ** 2)
 
     def deflections_yx_2d_from(self, grid: aa.type.Grid2DLike, xp=np, **kwargs):
         return self.deflections_2d_via_analytic_from(grid=grid, xp=xp, **kwargs)
@@ -96,7 +79,7 @@ class NFW(gNFW, MassProfileCSE):
         # Convert e definitions:
         # from q = (1-e)/(1+e) to q = sqrt(1-e**2)
 
-        e_autolens = xp.sqrt(self.ell_comps[1] ** 2 + self.ell_comps[0] ** 2)
+        e_autolens = self._e_autolens(xp=xp)
         e_hk24 = 2 * xp.sqrt(e_autolens) / (1 + e_autolens)
 
         # Define dimensionless length coords
@@ -105,14 +88,22 @@ class NFW(gNFW, MassProfileCSE):
         x2 = grid.array[:, 0] / self.scale_radius
 
         # The deflection at the exact centre is zero by symmetry, but the closed form divides
-        # by the radius there. The centre's inputs are masked to a harmless point on the unit
-        # ellipse before anything is evaluated (so no branch sees a zero radius) and its
-        # deflection is zeroed through the prefactor afterwards.
+        # by the radius there. Only the exact centre (r = 0) is masked: its inputs are moved to a
+        # harmless point on the unit ellipse before anything is evaluated (so no branch sees a
+        # zero radius) and its deflection is zeroed through the prefactor afterwards. Next to the
+        # centre the closed form goes continuously to 0, like r ln(1 / r) (PyAutoGalaxy#769).
 
-        mask = x1**2 + x2**2 > 1e-24
+        mask = x1**2 + x2**2 > 0.0
 
         x1 = xp.where(mask, x1, 1.0)
         x2 = xp.where(mask, x2, 0.0)
+
+        # For a circular profile (e = 0) the closed form below reduces to the spherical
+        # 4 kappa_s h(r) / r with h(r) = F(r) + ln(r / 2), which cancels at small r (wrong by 2x
+        # at r = 1e-8 r_s). There the stable spherical form `nfw_h_over_x_from` is used instead,
+        # and the closed form is evaluated at a safe e so its unused branch stays finite.
+        is_circular = e_hk24 == 0.0
+        e_hk24 = xp.where(is_circular, 0.5, e_hk24)
 
         x1_sq = x1**2
         x2_sq = x2**2
@@ -144,34 +135,14 @@ class NFW(gNFW, MassProfileCSE):
             + x1 * (r_sq - e_sq) * f3
         )
 
+        radius = xp.sqrt(r_sq)
+        circular_factor = xp.where(
+            mask, 4 * self.kappa_s * nfw_h_over_x_from(radius, xp=xp) / radius, 0.0
+        )
+        deflection_x = xp.where(is_circular, circular_factor * x1, deflection_x)
+        deflection_y = xp.where(is_circular, circular_factor * x2, deflection_y)
+
         return xp.multiply(self.scale_radius, xp.vstack((deflection_y, deflection_x)).T)
-
-    @aa.decorators.to_vector_yx
-    @aa.decorators.transform(rotate_back=True)
-    def deflections_2d_via_cse_from(self, grid: aa.type.Grid2DLike, xp=np, **kwargs):
-        return self._deflections_2d_via_cse_from(grid=grid, xp=xp, **kwargs)
-
-    @aa.over_sample
-    @aa.decorators.to_array
-    @aa.decorators.transform
-    def convergence_2d_via_cse_from(self, grid: aa.type.Grid2DLike, xp=np, **kwargs):
-        """
-        Calculate the projected 2D convergence from a grid of (y,x) arc second coordinates, by computing and summing
-        the convergence of each individual cse used to decompose the mass profile.
-
-        The cored steep elliptical (cse) decomposition of a the elliptical NFW mass
-        profile (e.g. `decompose_convergence_via_cse`) is using equation (12) of
-        Oguri 2021 (https://arxiv.org/abs/2106.11464).
-
-        Parameters
-        ----------
-        grid
-            The grid of (y,x) arc-second coordinates the convergence is computed on.
-        """
-
-        elliptical_radii = self.elliptical_radii_grid_from(grid=grid, xp=xp, **kwargs)
-
-        return self._convergence_2d_via_cse_from(grid_radii=elliptical_radii, xp=xp)
 
     def convergence_func(self, grid_radius: float, xp=np) -> float:
         grid_radius = (1.0 / self.scale_radius) * grid_radius.array + 0j
@@ -181,33 +152,11 @@ class NFW(gNFW, MassProfileCSE):
             * xp.array(self.coord_func_g(grid_radius=grid_radius, xp=xp))
         )
 
-    def decompose_convergence_via_cse(
-        self, grid_radii: np.ndarray, total_cses=30, sample_points=60, xp=np
-    ):
+    def cse_spec(self, grid_radii: np.ndarray, xp=np) -> CSESpec:
         """
-        Decompose the convergence of the elliptical NFW mass profile into cored steep elliptical (cse) profiles.
-
-        This uses an input function `func` which is specific to the elliptical NFW mass profile, and is defined by
-        equation (12) of Oguri 2021 (https://arxiv.org/abs/2106.11464).
-
-        Parameters
-        ----------
-        func
-            The function representing the profile that is decomposed into CSEs.
-        radii_min:
-            The minimum radius to fit
-        radii_max:
-            The maximum radius to fit
-        total_cses
-            The number of CSEs used to approximate the input func.
-        sample_points: int (should be larger than 'total_cses')
-            The number of data points to fit
-
-        Returns
-        -------
-        Tuple[List, List]
-            A list of amplitudes and core radii of every cored steep elliptical (cse) the mass profile is decomposed
-            into.
+        The convergence is decomposed into 30 CSEs fitted at 60 radii to the NFW
+        convergence of equation (12) of Oguri 2021 (https://arxiv.org/abs/2106.11464),
+        from 0.005 to the larger of 7.5 and the largest input radius.
         """
         radii_min = 0.005
         radii_max = xp.maximum(7.5, xp.max(grid_radii))
@@ -220,13 +169,12 @@ class NFW(gNFW, MassProfileCSE):
                 * self.coord_func_g(grid_radius=grid_radius, xp=xp)
             )
 
-        return self._decompose_convergence_via_cse_from(
+        return CSESpec(
             func=nfw_2d,
             radii_min=radii_min,
             radii_max=radii_max,
-            total_cses=total_cses,
-            sample_points=sample_points,
-            xp=xp,
+            total_cses=30,
+            sample_points=60,
         )
 
     @aa.decorators.to_vector_yx
@@ -245,7 +193,7 @@ class NFW(gNFW, MassProfileCSE):
         # Convert e definitions:
         # from q = (1-e)/(1+e) to q = sqrt(1-e**2)
 
-        e_autolens = xp.sqrt(self.ell_comps[1] ** 2 + self.ell_comps[0] ** 2)
+        e_autolens = self._e_autolens(xp=xp)
         e_hk24 = 2 * xp.sqrt(e_autolens) / (1 + e_autolens)
 
         # Define dimensionless length coords
@@ -291,7 +239,7 @@ class NFW(gNFW, MassProfileCSE):
         # Convert e definitions:
         # from q = (1-e)/(1+e) to q = sqrt(1-e**2)
 
-        e_autolens = xp.sqrt(self.ell_comps[1] ** 2 + self.ell_comps[0] ** 2)
+        e_autolens = self._e_autolens(xp=xp)
         e_hk24 = 2 * xp.sqrt(e_autolens) / (1 + e_autolens)
 
         # Define dimensionless length coords
@@ -310,7 +258,7 @@ class NFW(gNFW, MassProfileCSE):
         return nfw_hk24_util.kappa_from(k_s=self.kappa_s, a=a, xp=xp)
 
 
-class NFWSph(NFW):
+class NFWSph(NFW, fixed={"ell_comps": (0.0, 0.0)}):
     r"""
     Spherical Navarro-Frenk-White (NFW) dark matter halo profile.
 
@@ -337,31 +285,6 @@ class NFWSph(NFW):
     - Wright & Brainerd 2000, ApJ, 534, 34
     """
 
-    def __init__(
-        self,
-        centre: Tuple[float, float] = (0.0, 0.0),
-        kappa_s: float = 0.05,
-        scale_radius: float = 1.0,
-    ):
-        r"""
-        Parameters
-        ----------
-        centre
-            The (y,x) arc-second coordinates of the profile centre.
-        kappa_s
-            The overall normalization of the dark matter halo
-            (:math:`\kappa_s = \rho_s r_s / \Sigma_{\rm crit}`).
-        scale_radius
-            The NFW scale radius :math:`r_s`, as an angle on the sky in arcseconds.
-        """
-
-        super().__init__(
-            centre=centre,
-            ell_comps=(0.0, 0.0),
-            kappa_s=kappa_s,
-            scale_radius=scale_radius,
-        )
-
     def deflections_yx_2d_from(self, grid: aa.type.Grid2DLike, xp=np, **kwargs):
         return self.deflections_2d_via_analytic_from(grid=grid, xp=xp, **kwargs)
 
@@ -373,39 +296,32 @@ class NFWSph(NFW):
         """
         Calculate the deflection angles at a given set of arc-second gridded coordinates.
 
+        The radial deflection is :math:`\\alpha(r) = 4 \\kappa_s r_s h(x) / x` with :math:`x = r / r_s`,
+        evaluated by ``nfw_h_over_x_from`` without cancellation down to the centre, where it goes
+        continuously to 0 (like :math:`x \\ln(2/x)`) and is exactly 0 at :math:`r = 0`. The value and
+        its JAX gradient are finite at the centre.
+
         Parameters
         ----------
         grid
             The grid of (y,x) arc-second coordinates the deflection angles are computed on.
         """
+        radius, radius_safe = self._safe_radial_grid_from(grid=grid, xp=xp)
 
-        eta = xp.multiply(
-            1.0 / self.scale_radius,
-            self.radial_grid_from(grid=grid, xp=xp, **kwargs).array,
+        deflection_grid = (
+            4.0
+            * self.kappa_s
+            * self.scale_radius
+            * nfw_h_over_x_from(radius / self.scale_radius, xp=xp)
         )
 
-        # Guard r=0: the deflection at the centre of a spherical profile is exactly
-        # zero by symmetry, but the analytic form here divides by eta and calls
-        # arccosh(1/r) which both blow up at the origin.
-        eta_safe = xp.where(eta < 1e-6, 1e-6, eta)
-
-        deflection_grid = xp.where(
-            eta < 1e-6,
-            0.0,
-            xp.multiply(
-                (4.0 * self.kappa_s * self.scale_radius / eta_safe),
-                self.deflection_func_sph(grid_radius=eta_safe, xp=xp),
-            ),
-        )
-
-        return self._cartesian_grid_via_radial_from(
-            grid=grid, radius=deflection_grid, xp=xp
+        return self._cartesian_grid_via_radial_safe_from(
+            grid=grid, radius=deflection_grid, radius_safe=radius_safe, xp=xp
         )
 
     def deflection_func_sph(self, grid_radius, xp=np):
-        # `coord_func_h` is real for a real radius: `coord_func_f_from` evaluates each of its
-        # branches on masked real inputs, so there is no complex promotion to take the real
-        # part of.
+        # `coord_func_h` is real for a real radius and evaluated without cancellation at small
+        # radii (`nfw_h_over_x_from`).
         return self.coord_func_h(grid_radius=grid_radius, xp=xp)
 
     @aa.over_sample
@@ -415,29 +331,65 @@ class NFWSph(NFW):
         """
         Calculate the potential at a given set of arc-second gridded coordinates.
 
+        The potential is :math:`\\psi(r) = 2 \\kappa_s r_s^2 g(x)` with :math:`x = r / r_s`
+        (``potential_func_sph``). It is finite everywhere, exactly 0 at the centre, and its JAX
+        gradient is finite there.
+
         Parameters
         ----------
         grid
             The grid of (y,x) arc-second coordinates the deflection angles are computed on.
 
         """
-        eta = (1.0 / self.scale_radius) * self.radial_grid_from(
-            grid=grid, **kwargs
-        ) + 0j
-        return np.real(
+        radius, _ = self._safe_radial_grid_from(grid=grid, xp=xp)
+
+        return (
             2.0
             * self.scale_radius**2
             * self.kappa_s
-            * self.potential_func_sph(eta, xp=xp)
+            * self.potential_func_sph(radius / self.scale_radius, xp=xp)
         )
 
     @staticmethod
     def potential_func_sph(eta, xp=np):
-        # Spherical NFW lensing potential psi(x) = 2 kappa_s r_s^2 g(x), with
-        # g(x) = ln^2(x/2) - arctanh^2(sqrt(1 - x^2)), obtained by integrating
-        # the deflection field radially. The previous prefactor used a single
-        # factor of r_s instead of r_s^2, so grad(psi) came out a factor 1/r_s
-        # too small relative to deflections_yx_2d_from.
-        return ((xp.log(eta.array / 2.0)) ** 2) - (
-            xp.arctanh(xp.sqrt(1 - eta.array**2))
-        ) ** 2
+        """
+        The dimensionless spherical NFW potential g(x), with psi(r) = 2 kappa_s r_s^2 g(r / r_s),
+        obtained by integrating the deflection field radially:
+
+            g(x) = ln^2(x / 2) - arctanh^2(sqrt(1 - x^2))      (x < 1)
+            g(x) = ln^2(x / 2) + arctan^2(sqrt(x^2 - 1))       (x > 1)
+
+        with g(1) = ln^2(2). For x < 1 both squares diverge as x -> 0 (inf - inf at x = 0), so the
+        difference is factorised with arctanh(s) = ln((1 + s) / x), s = sqrt(1 - x^2):
+
+            g(x) = ln((1 + s) / 2) * ln(x^2 / (2 (1 + s))),
+
+        where ln((1 + s) / 2) = log1p(-x^2 / (2 (1 + s))) has no cancellation. g goes to 0 like
+        (x^2 / 2) ln(x) and is exactly 0 at x = 0 (PyAutoGalaxy#774). Each branch is evaluated on a
+        safe input and then selected (a double-``where``), so the JAX gradient is finite at x = 0
+        and at x = 1.
+
+        Parameters
+        ----------
+        eta
+            The radial distance in units of the scale radius, x = r / r_s.
+        """
+        eta = eta.array if hasattr(eta, "array") else eta
+
+        below = (eta > 0.0) & (eta < 1.0)
+        above = eta > 1.0
+
+        x_below = xp.where(below, eta, 0.5)
+        s = xp.sqrt(1.0 - x_below**2)
+        g_below = xp.log1p(-(x_below**2) / (2.0 * (1.0 + s))) * xp.log(
+            x_below**2 / (2.0 * (1.0 + s))
+        )
+
+        x_above = xp.where(above, eta, 2.0)
+        g_above = (
+            xp.log(x_above / 2.0) ** 2 + xp.arctan(xp.sqrt(x_above**2 - 1.0)) ** 2
+        )
+
+        g_at_one = xp.where(eta == 0.0, 0.0, np.log(2.0) ** 2)
+
+        return xp.where(below, g_below, xp.where(above, g_above, g_at_one))

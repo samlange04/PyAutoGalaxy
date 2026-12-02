@@ -27,6 +27,7 @@ from autogalaxy.profiles.light.decorators import (
 )
 from autogalaxy import convert
 from autogalaxy.profiles import validate
+from autogalaxy.profiles import radial
 
 
 class AbstractSersic(LightProfile):
@@ -79,29 +80,7 @@ class AbstractSersic(LightProfile):
         A parameter derived from Sersic index which ensures that effective radius contains 50% of the profile's
         total integrated light.
         """
-        return (
-            (2 * self.sersic_index)
-            - (1.0 / 3.0)
-            + (4.0 / (405.0 * self.sersic_index))
-            + (46.0 / (25515.0 * self.sersic_index**2))
-            + (131.0 / (1148175.0 * self.sersic_index**3))
-            - (2194697.0 / (30690717750.0 * self.sersic_index**4))
-        )
-
-    def image_2d_via_radii_from(self, radius: np.ndarray) -> np.ndarray:
-        """
-        Returns the 2D image of the Sersic light profile from a grid of coordinates which are the radial distances of
-        each coordinate from the its `centre`.
-
-        Parameters
-        ----------
-        grid_radii
-            The radial distances from the centre of the profile, for each coordinate on the grid.
-        """
-        return self._intensity * xp.exp(
-            -self.sersic_constant
-            * (((radius / self.effective_radius) ** (1.0 / self.sersic_index)) - 1)
-        )
+        return radial.sersic_constant(self.sersic_index)
 
 
 class Sersic(AbstractSersic, LightProfile):
@@ -153,17 +132,12 @@ class Sersic(AbstractSersic, LightProfile):
         seterr(all="ignore")
         return xp.multiply(
             self._intensity,
-            xp.exp(
-                xp.multiply(
-                    -self.sersic_constant,
-                    xp.add(
-                        xp.power(
-                            xp.divide(grid_radii.array, self.effective_radius),
-                            1.0 / self.sersic_index,
-                        ),
-                        -1,
-                    ),
-                )
+            radial.sersic(
+                radii=grid_radii.array,
+                effective_radius=self.effective_radius,
+                sersic_index=self.sersic_index,
+                sersic_constant=self.sersic_constant,
+                xp=xp,
             ),
         )
 
@@ -243,33 +217,8 @@ class Sersic(AbstractSersic, LightProfile):
         return self.image_2d_via_radii_from(grid_radii=grid_radii, xp=xp, **kwargs)
 
 
-class SersicSph(Sersic):
-    def __init__(
-        self,
-        centre: Tuple[float, float] = (0.0, 0.0),
-        intensity: float = 0.1,
-        effective_radius: float = 0.6,
-        sersic_index: float = 4.0,
-    ):
-        """
-        The spherical Sersic light profile.
+class SersicSph(Sersic, fixed={"ell_comps": (0.0, 0.0)}):
+    """
+    The spherical Sersic light profile.
+    """
 
-        Parameters
-        ----------
-        centre
-            The (y,x) arc-second coordinates of the profile centre.
-        intensity
-            Overall intensity normalisation of the light profile (units are dimensionless and derived from the data
-            the light profile's image is compared too, which is expected to be electrons per second).
-        effective_radius
-            The circular radius containing half the light of this profile.
-        sersic_index
-            Controls the concentration of the of the light profile.
-        """
-        super().__init__(
-            centre=centre,
-            ell_comps=(0.0, 0.0),
-            intensity=intensity,
-            effective_radius=effective_radius,
-            sersic_index=sersic_index,
-        )

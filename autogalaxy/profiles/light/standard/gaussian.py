@@ -7,6 +7,7 @@ from autogalaxy.profiles.light.abstract import LightProfile
 from autogalaxy.profiles.light.decorators import (
     check_operated_only,
 )
+from autogalaxy.profiles import radial
 
 
 class Gaussian(LightProfile):
@@ -61,13 +62,11 @@ class Gaussian(LightProfile):
         """
         return xp.multiply(
             self._intensity,
-            xp.exp(
-                -0.5
-                * xp.square(
-                    xp.divide(
-                        grid_radii.array, self.sigma / xp.sqrt(self.axis_ratio(xp))
-                    )
-                )
+            radial.gaussian(
+                radii=grid_radii.array,
+                sigma=self.sigma,
+                axis_ratio=self.axis_ratio(xp),
+                xp=xp,
             ),
         )
 
@@ -104,26 +103,8 @@ class Gaussian(LightProfile):
         )
 
 
-class GaussianSph(Gaussian):
-    def __init__(
-        self,
-        centre: Tuple[float, float] = (0.0, 0.0),
-        intensity: float = 0.1,
-        sigma: float = 1.0,
-    ):
-        """
-        The spherical Gaussian light profile.
+class GaussianSph(Gaussian, fixed={"ell_comps": (0.0, 0.0)}):
+    """
+    The spherical Gaussian light profile.
+    """
 
-        Parameters
-        ----------
-        centre
-            The (y,x) arc-second coordinates of the profile centre.
-        intensity
-            Overall intensity normalisation of the light profile (units are dimensionless and derived from the data
-            the light profile's image is compared too, which is expected to be electrons per second).
-        sigma
-            The sigma value of the Gaussian, corresponding to ~ 1 / sqrt(2 log(2)) the full width half maximum.
-        """
-        super().__init__(
-            centre=centre, ell_comps=(0.0, 0.0), intensity=intensity, sigma=sigma
-        )

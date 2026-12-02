@@ -122,47 +122,30 @@ class LightProfileLinear(LightProfile):
         This function is used to determine the parent class of the linear light profile that is used to create the
         standard light profile.
 
-        This function also maps linear light and mass profiles to their standard light and mass profile counterparts.
-        This specific mapping is required because their inheritence structure is different to the other light profiles.
-        In the future, the ugly dictionary used to do this mapping should be removed for better code.
+        A linear light and mass profile maps to the light and mass profile of the same name, because its parents are
+        a linear light profile and a mass profile rather than that class.
 
         Returns
         -------
         The parent class of the linear light profile that is not a linear light profile itself.
         """
 
-        from autogalaxy.profiles import light_linear_and_mass_profiles as lmp_linear
         from autogalaxy.profiles import light_and_mass_profiles as lmp
 
+        # A linear light and mass profile's standard counterpart is the class of the same name in
+        # `light_and_mass_profiles` (for example `lmp_linear.Sersic` -> `lmp.Sersic`). Neither of its parents is that
+        # class, so walking the MRO below would give the light profile alone.
         if isinstance(self, lmp.LightMassProfile):
-            lmp_mapping_dict = {
-                lmp_linear.Gaussian: lmp.Gaussian,
-                lmp_linear.GaussianGradient: lmp.GaussianGradient,
-                lmp_linear.SersicSph: lmp.SersicSph,
-                lmp_linear.Sersic: lmp.Sersic,
-                lmp_linear.SersicGradient: lmp.SersicGradient,
-                lmp_linear.SersicGradientSph: lmp.SersicGradientSph,
-                lmp_linear.ExponentialSph: lmp.ExponentialSph,
-                lmp_linear.Exponential: lmp.Exponential,
-                lmp_linear.ExponentialGradient: lmp.ExponentialGradient,
-                lmp_linear.ExponentialGradientSph: lmp.ExponentialGradientSph,
-                lmp_linear.DevVaucouleursSph: lmp.DevVaucouleursSph,
-                lmp_linear.DevVaucouleurs: lmp.DevVaucouleurs,
-                lmp_linear.SersicCoreSph: lmp.SersicCoreSph,
-                lmp_linear.SersicCore: lmp.SersicCore,
-            }
+            return getattr(lmp, self.__class__.__name__)
 
-            return lmp_mapping_dict[self.__class__]
-
-        bases = self.__class__.__bases__
-
-        if self.__class__.__name__.endswith("Sph") or isinstance(
-            self, LightProfileOperated
-        ):
-            bases = bases[0].__bases__
-
-        for cls in bases:
-            if not issubclass(cls, LightProfileLinear):
+        # The first standard light profile the class inherits from. A linear profile is declared on its standard
+        # profile (`lp_linear.Sersic(lp.Sersic, ...)`), and its spherical and operated variants on the linear
+        # profile, so walking the MRO reaches the elliptical standard profile in every case (for example
+        # `lp_linear.SersicSph` -> `lp.Sersic`, whose `ell_comps` default to (0.0, 0.0)).
+        for cls in self.__class__.__mro__[1:]:
+            if issubclass(cls, LightProfile) and not issubclass(
+                cls, LightProfileLinear
+            ):
                 return cls
 
     def parameters_dict_from(self, intensity: float) -> Dict[str, float]:
