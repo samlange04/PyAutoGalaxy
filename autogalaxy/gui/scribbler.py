@@ -137,8 +137,12 @@ class Scribbler:
             The matplotlib backend the window is opened with. `"Agg"` (with
             `block=False`) builds the figure without a window, for tests.
         mask_overlay
-            A `Mask2D` whose edge is scattered over the image as a guide (e.g. the circular
-            mask a fit will use).
+            A `Mask2D` whose edge is outlined over the image as a guide (e.g. the circular
+            mask a fit will use). The outline is a thin contour on the pixel boundary
+            (cyan on a white halo, distinct from the proposal's black outline), constant
+            width at any pixel scale -- one marker per edge pixel reads as a sparse
+            dotted ring on a coarse grid and each marker sits a pixel-centre away from
+            the true boundary.
         figsize
             The matplotlib figure size in inches.
         rgb_image
@@ -327,14 +331,14 @@ class Scribbler:
     def marker_legend(self) -> str:
         """
         One line naming every marker drawn on this window (nothing if there are none):
-        the outline of the proposal being refined, the black `x` edge of the overlaid
-        mask, and the `+` crosses at the marked positions.
+        the outline of the proposal being refined, the cyan outline at the edge of the
+        overlaid mask, and the `+` crosses at the marked positions.
         """
         parts = []
         if self.proposal is not None and self.proposal.any():
             parts.append("outline = the mask being refined")
         if self.has_mask_overlay:
-            parts.append("black x = edge of the overlaid mask (masked-out region)")
+            parts.append("cyan outline = edge of the overlaid mask (masked-out region)")
         if self.positions is not None and self.positions.size:
             parts.append("+ = marked positions")
         return "   |   ".join(parts)
@@ -535,14 +539,31 @@ class Scribbler:
                 origin=_conf_imshow_origin(),
             )
 
-        if mask_overlay is not None:
-            grid = mask_overlay.derive_grid.edge
-            grid = mask_overlay.geometry.grid_pixel_centres_2d_from(grid_scaled_2d=grid)
-            for i in range(self.n_panels):
-                x_offset = i * (self.image_shape[1] + self.panel_gap)
-                plt.scatter(
-                    y=grid[:, 0], x=grid[:, 1] + x_offset, c="k", marker="x", s=10
-                )
+        if mask_overlay is not None and np.asarray(mask_overlay).any():
+            # Thin contour outline on the pixel boundary (cyan on a white halo, kept
+            # distinct from the proposal's black outline), NOT one marker per edge
+            # pixel: marker size is fixed in points while the pixels grow, so on
+            # coarse grids the old scatter read as a sparse dotted ring and each
+            # marker sat a pixel-centre away from the true boundary.
+            overlay = composite_panels(
+                [np.asarray(mask_overlay).astype(float)] * self.n_panels,
+                gap=self.panel_gap,
+                fill=0.0,
+            )
+            self.ax.contour(
+                overlay,
+                levels=[0.5],
+                colors="w",
+                linewidths=2.4,
+                zorder=1e4 - 3,
+            )
+            self.ax.contour(
+                overlay,
+                levels=[0.5],
+                colors="c",
+                linewidths=1.2,
+                zorder=1e4 - 2,
+            )
 
         self._proposal_contour = None
         if self.proposal is not None and self.proposal.any():

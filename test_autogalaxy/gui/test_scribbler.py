@@ -481,7 +481,7 @@ class TestTitle:
         assert lines[0] == "Mask extra galaxies: F277W, proposing from F150W"
         assert lines[1].startswith("LEFT: radial-subtracted")
         assert "outline = the mask being refined" in lines[2]
-        assert "black x = edge of the overlaid mask" in lines[2]
+        assert "cyan outline = edge of the overlaid mask" in lines[2]
         assert "+ = marked positions" in lines[2]
         assert lines[3] == s.KEY_LEGEND
         assert s.ax.get_title() == s.title_text

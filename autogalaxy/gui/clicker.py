@@ -31,10 +31,31 @@ class Clicker:
         norm = norm_from(
             array=data, use_log10=True, vmin=1.0e-3, vmax=np.max(data) / 3.0
         )
-        plt.imshow(data.native, cmap="jet", norm=norm, extent=ext, origin=_conf_imshow_origin())
+        origin = _conf_imshow_origin()
+        plt.imshow(data.native, cmap="jet", norm=norm, extent=ext, origin=origin)
         if not data.mask.is_all_false:
-            grid = data.mask.derive_grid.edge
-            plt.scatter(y=grid[:, 0], x=grid[:, 1], c="k", marker="x", s=10)
+            # Thin contour outline on the pixel boundary (black on a white halo),
+            # NOT one marker per edge pixel: marker size is fixed in points while
+            # the pixels grow, so on coarse grids the old scatter read as a sparse
+            # dotted ring and each marker sat a pixel-centre away from the true
+            # boundary.
+            mask = np.asarray(data.mask).astype(float)
+            plt.contour(
+                mask,
+                levels=[0.5],
+                colors="w",
+                linewidths=2.4,
+                extent=ext,
+                origin=origin,
+            )
+            plt.contour(
+                mask,
+                levels=[0.5],
+                colors="k",
+                linewidths=1.2,
+                extent=ext,
+                origin=origin,
+            )
         plt.colorbar()
         cid = fig.canvas.mpl_connect("button_press_event", self.onclick)
         plt.show()
@@ -52,7 +73,7 @@ class Clicker:
                 np.rint(event.xdata / self.pixel_scales[1]) * self.pixel_scales[1]
             )
 
-            (y_pixels, x_pixels) = self.image.geometry.pixel_coordinates_2d_from(
+            y_pixels, x_pixels = self.image.geometry.pixel_coordinates_2d_from(
                 scaled_coordinates_2d=(y_arcsec, x_arcsec)
             )
 
