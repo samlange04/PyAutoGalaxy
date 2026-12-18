@@ -68,8 +68,7 @@ def _to_positions(*items):
     return _to_lines(*items)
 
 
-def _save_subplot(fig, output_path, output_filename, output_format=None,
-                  dpi=300):
+def _save_subplot(fig, output_path, output_filename, output_format=None, dpi=300):
     """Save a subplot figure to disk (or show it if output_format/output_path say so).
 
     For FITS output use the dedicated ``fits_*`` functions instead.
@@ -84,7 +83,11 @@ def _save_subplot(fig, output_path, output_filename, output_format=None,
         plt.close(fig)
         return
 
-    fmt = output_format[0] if isinstance(output_format, (list, tuple)) else (output_format or _conf_output_format())
+    fmt = (
+        output_format[0]
+        if isinstance(output_format, (list, tuple))
+        else (output_format or _conf_output_format())
+    )
     if fmt == "show" or not output_path:
         plt.show()
     else:
@@ -98,24 +101,25 @@ def _resolve_colormap(colormap):
     """Resolve 'default' or None to the autoarray default colormap."""
     if colormap in ("default", None):
         from autoarray.plot.utils import _default_colormap
+
         return _default_colormap()
     return colormap
 
 
-def _mask_edge(mask):
-    """Convert a mask to the ``(N, 2)`` edge coordinates ``plot_array`` overlays.
+def _mask_array(mask):
+    """Convert a mask to the 2D boolean array ``plot_array`` contours.
 
-    Accepts a ``Mask2D`` (or anything exposing ``derive_grid.edge``) as well as
-    coordinates that are already in that form. Mirrors the contract of
-    ``autoarray.plot.utils.auto_mask_edge``, returning ``None`` when there is no
-    edge to draw.
+    Accepts a ``Mask2D`` (or anything exposing ``is_all_false``) as well as an
+    array already in that form. Returns ``None`` when there is nothing masked.
+    The mask itself (not edge coordinates) is passed so ``plot_array`` draws
+    the edge as a thin contour on the pixel boundary at any pixel scale.
     """
     if mask is None:
         return None
     try:
         if mask.is_all_false:
             return None
-        return np.array(mask.derive_grid.edge.array)
+        return np.asarray(mask, dtype=bool)
     except AttributeError:
         pass
     try:
@@ -270,7 +274,9 @@ def plot_array(
         abs_max = float(np.max(np.abs(finite))) if len(finite) > 0 else 1.0
         vmin, vmax = -abs_max, abs_max
 
-    _positions_list = positions if isinstance(positions, list) else _to_positions(positions)
+    _positions_list = (
+        positions if isinstance(positions, list) else _to_positions(positions)
+    )
     _lines_list = lines if isinstance(lines, list) else _to_lines(lines)
 
     if ax is not None:
@@ -281,7 +287,7 @@ def plot_array(
     _aa_plot_array(
         array=array,
         ax=ax,
-        mask=_mask_edge(mask),
+        mask=_mask_array(mask),
         grid=_numpy_grid(grid),
         positions=_positions_list,
         lines=_lines_list,
@@ -418,7 +424,9 @@ def _critical_curves_method():
     from autonerves import conf
 
     try:
-        method = conf.instance["visualize"]["general"]["general"]["critical_curves_method"]
+        method = conf.instance["visualize"]["general"]["general"][
+            "critical_curves_method"
+        ]
     except (KeyError, TypeError):
         method = "marching_squares"
 

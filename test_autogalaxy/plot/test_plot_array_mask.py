@@ -3,7 +3,7 @@ import pytest
 
 import autogalaxy as ag
 import autogalaxy.plot as aplt
-from autogalaxy.util.plot_utils import _mask_edge
+from autogalaxy.util.plot_utils import _mask_array
 
 
 @pytest.fixture
@@ -20,25 +20,26 @@ def mask(array):
     )
 
 
-class TestMaskEdge:
+class TestMaskArray:
     def test__none_returns_none(self):
-        assert _mask_edge(None) is None
+        assert _mask_array(None) is None
 
     def test__fully_unmasked_returns_none(self, array):
-        """Nothing to outline, matching `auto_mask_edge`'s contract."""
-        assert _mask_edge(array.mask) is None
+        """Nothing to outline: an all-False mask draws no contour."""
+        assert _mask_array(array.mask) is None
 
-    def test__mask2d_returns_edge_coordinates(self, mask):
-        edge = _mask_edge(mask)
+    def test__mask2d_returns_the_boolean_array(self, mask):
+        arr = _mask_array(mask)
 
-        assert isinstance(edge, np.ndarray)
-        assert edge.ndim == 2 and edge.shape[1] == 2
-        assert len(edge) > 0
+        assert isinstance(arr, np.ndarray)
+        assert arr.dtype == bool
+        assert arr.shape == mask.shape_native
+        assert arr.any()
 
-    def test__raw_coordinates_pass_through(self):
+    def test__raw_array_passes_through(self):
         coords = np.array([[1.0, 2.0], [3.0, 4.0]])
 
-        assert _mask_edge(coords) == pytest.approx(coords)
+        assert _mask_array(coords) == pytest.approx(coords)
 
 
 class TestPlotArrayMaskOverlay:
@@ -49,9 +50,9 @@ class TestPlotArrayMaskOverlay:
         yields nothing for an unmasked array — so a caller wanting a *different*
         mask outlined must pass it.
         """
-        from autoarray.plot.utils import auto_mask_edge
+        from autoarray.plot.utils import auto_mask_array
 
-        assert auto_mask_edge(array) is None
+        assert auto_mask_array(array) is None
 
     def test__explicit_mask_changes_the_rendered_figure(self, array, mask, tmp_path):
         import matplotlib.image as mpimg
