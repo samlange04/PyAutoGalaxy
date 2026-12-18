@@ -485,3 +485,52 @@ class TestTitle:
         assert "+ = marked positions" in lines[2]
         assert lines[3] == s.KEY_LEGEND
         assert s.ax.get_title() == s.title_text
+
+
+class TestOverlapWarning:
+    def test__erase_wins_overlap_and_close_warns_once(self, capsys):
+        s = _scribbler(brush_width=0.1)  # 2 px brush on a 20 px image
+        s.add_circle_to_scribble((10.0, 10.0))  # add
+        s.set_active_segment(1)
+        s.add_circle_to_scribble((12.0, 10.0))  # erase, overlapping the add stroke
+
+        masks = s.get_scribble_masks()
+        assert (masks["1"] & masks["2"]).any()
+        mask = s.mask_from()
+        assert not mask[10, 11]  # inside both strokes: the erase wins
+        assert mask[10, 8]  # inside the add stroke only: kept
+
+        s.quit_()
+        out = capsys.readouterr().out
+        assert "WARNING" in out and "erase wins" in out.lower()
+        s.quit_()  # a second close must not repeat the warning
+        assert capsys.readouterr().out == ""
+
+    def test__no_overlap_no_warning(self, capsys):
+        s = _scribbler(brush_width=0.1)
+        s.add_circle_to_scribble((5.0, 5.0))
+        s.set_active_segment(1)
+        s.add_circle_to_scribble((15.0, 15.0))
+
+        s.quit_()
+        assert "WARNING" not in capsys.readouterr().out
+
+    def test__warning_names_the_overlap_count_and_location(self, capsys):
+        s = _scribbler(brush_width=0.1)  # 2 px brush
+        s.add_circle_to_scribble((10.0, 10.0))
+        s.set_active_segment(1)
+        s.add_circle_to_scribble((10.0, 10.0))  # erase exactly on top of the add
+
+        s.quit_()
+        out = capsys.readouterr().out
+        assert "13 pixel(s)" in out  # the r = 2 disk rasterises to 13 pixels
+        assert "rows 8--12, columns 8--12" in out
+
+    def test__erase_stroke_paints_above_add_stroke(self):
+        s = _scribbler(brush_width=0.1)
+        s.add_circle_to_scribble((10.0, 10.0))
+        s.set_active_segment(1)
+        s.add_circle_to_scribble((10.0, 10.0))
+
+        add, erase = (list(v) for v in s.scribbles.values())
+        assert erase[0].zorder > add[0].zorder
