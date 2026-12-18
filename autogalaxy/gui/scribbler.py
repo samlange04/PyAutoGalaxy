@@ -19,8 +19,8 @@ class Scribbler:
 
     #: One-line key legend, printed when the GUI starts and shown as the axes title.
     KEY_LEGEND = (
-        "'1' add (white) | '2' erase (black) | '=' bigger brush | '-' smaller brush | "
-        "'z' undo | Esc done"
+        "'1' add (white) | '2' erase (black, wins overlaps) | '=' bigger brush | "
+        "'-' smaller brush | 'z' undo | Esc done"
     )
 
     def __init__(
@@ -68,6 +68,15 @@ class Scribbler:
         than one pixel), so a few presses take you from a 1 px detail brush to a thick
         outskirts brush. `'z'` undoes the last circle of the active brush and `Esc` / `q`
         closes the window.
+
+        **Overlapping strokes.** Add and erase strokes may cover the same pixels in any
+        order within one session: where they overlap, the ERASE always wins -- those
+        pixels are left unmasked in the returned mask, however the strokes were ordered.
+        The display follows the same rule (erase strokes are painted above add strokes,
+        not in stroke order), so what is on screen at the end is exactly the mask that is
+        returned. If any pixel was hit by both brushes, a warning naming the count is
+        printed when the window closes, since such an overlap usually means a stroke
+        landed somewhere unintended rather than a deliberate un-mask.
 
         **Starting from a proposal.** Pass `proposal` (a boolean array of the image's native
         shape, True = masked) to REFINE an existing mask instead of drawing from scratch:
@@ -277,6 +286,8 @@ class Scribbler:
             self.scribbles[name] = []
         self.active_scribble = self.scribbles[segment_names[0]]
         self.active_scribble_color = self.scribble_colors[0]
+        self._active_index = 0
+        self._overlap_warned = False
         self.mouse_is_down = False
         self.num_patches = 0
 
@@ -589,6 +600,10 @@ class Scribbler:
         self.figure.canvas.mpl_connect("motion_notify_event", self.on_mouse_motion)
         self.figure.canvas.mpl_connect("button_press_event", self.on_mouse_down)
         self.figure.canvas.mpl_connect("button_release_event", self.on_mouse_up)
+        # The window manager's close button bypasses `quit_`; warn there too.
+        self.figure.canvas.mpl_connect(
+            "close_event", lambda event: self._warn_overlap_on_close()
+        )
 
         plt.subplots_adjust(wspace=0, hspace=0)
 
@@ -686,6 +701,7 @@ class Scribbler:
         name = list(self.scribbles.keys())[index]
         self.active_scribble = self.scribbles[name]
         self.active_scribble_color = self.scribble_colors[index]
+        self._active_index = index
         if self.brush is not None:
             self.brush.set_edgecolor(self.brush_color)
             self.brush_halo.set_edgecolor(self.brush_halo_color)
@@ -694,11 +710,16 @@ class Scribbler:
     def add_circle_to_scribble(self, center):
         import matplotlib
 
+        # Later segments paint above earlier ones (add at zorder 2, erase at 3), so a
+        # stroke's display order matches the mask rule: erase wins any overlap, whatever
+        # order the strokes were made in. Without this a late white add stroke would
+        # cover an earlier black erase stroke on screen yet still read back erased.
         circle = matplotlib.patches.Circle(
             center,
             radius=self.brush_radius,
             edgecolor="none",
             facecolor=self.active_scribble_color,
+            zorder=2 + self._active_index,
         )
         self.ax.add_patch(circle)
         self.active_scribble.append(circle)
@@ -740,8 +761,39 @@ class Scribbler:
     def quit_(self):
         import matplotlib.pyplot as plt
 
+        self._warn_overlap_on_close()
         plt.close()
         self.figure.canvas.stop_event_loop()
+
+    def _warn_overlap_on_close(self):
+        """
+        Print a warning, once, if any pixel was painted with BOTH the add and the erase
+        brush. The erase wins every overlap in the returned mask (`mask_from`), and an
+        overlap usually means a stroke landed somewhere unintended rather than a
+        deliberate un-mask, so it is reported rather than silently applied. Called on
+        `Esc` / `q` and on the window's own close event.
+        """
+        if self._overlap_warned:
+            return
+        self._overlap_warned = True
+
+        names = list(self.scribbles.keys())
+        if len(names) < 2:
+            return
+        masks = self.get_scribble_masks()
+        overlap = masks[names[0]] & masks[names[1]]
+        n_overlap = int(overlap.sum())
+        if n_overlap == 0:
+            return
+
+        rows, cols = np.nonzero(overlap)
+        print(
+            f"Scribbler WARNING: {n_overlap} pixel(s) were painted with BOTH the add "
+            f"and erase brushes (rows {rows.min()}--{rows.max()}, columns "
+            f"{cols.min()}--{cols.max()}). The erase wins: those pixels are left "
+            f"UNMASKED in the returned mask. If that is not what you intended, "
+            f"re-open the GUI and redo the strokes."
+        )
 
     def show_mask(self):
         """
